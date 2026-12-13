@@ -1,0 +1,42 @@
+name: pugmonkey
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: pug
+      POSTGRES_PASSWORD: pug
+      POSTGRES_DB: pugmonkey
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U pug -d pugmonkey']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://pug:pug@db:5432/pugmonkey
+      ORIGIN: http://localhost:3000
+    ports:
+      - '3000:3000'
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Mock G5API generated from the spec (milestones 1–6). Start with: docker compose --profile mock up
+  g5api-mock:
+    image: stoplight/prism:5
+    profiles: [mock]
+    command: mock -h 0.0.0.0 -p 4010 --multiprocess=false /spec/openapi.yaml
+    volumes:
+      - ./g5api:/spec:ro
+    ports:
+      - '4010:4010'
+
+volumes:
+  pgdata:

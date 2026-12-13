@@ -1,0 +1,3897 @@
+openapi: 3.1.0
+info:
+  title: G5API
+  version: 2.3.1.1
+  summary: REST backend for Get5 / MatchZy-style CS2 and CS:GO match management.
+  description: |
+    G5API manages users, teams, game servers, matches, vetoes, seasons and statistics for
+    [Get5](https://splewis.github.io/get5/) powered Counter-Strike servers. It also receives
+    the event callbacks that the game server plugin sends during a match.
+
+    ## Request body convention
+    Most create/update/delete endpoints in the web API expect the JSON body to be an
+    **array containing a single object**, for example:
+
+    ```json
+    [ { "name": "My Team", "tag": "MT" } ]
+    ```
+
+    Exceptions are noted per endpoint: `PUT /dathost-config`, the `/login` and
+    `/register` endpoints, the legacy `/match/...` callbacks and the `/v2` callbacks
+    all take a plain object (or a binary body).
+
+    ## Authentication
+    There are three ways to call the API, depending on who you are:
+
+    | Caller | Mechanism | Scheme |
+    |---|---|---|
+    | Browser / front-end | Session cookie `G5API`, obtained through Steam OpenID (`GET /auth/steam`) or `POST /login` | `sessionCookie` |
+    | Scripts / integrations | `user-api` header with `<user_id>:<api_key>` (the key is generated from `PUT /users` with `new_api: true`) | `userApiKey` |
+    | Game server plugin | The match's API key, sent as the `Authorization` header (v2) or the `key` header/body field (legacy) | `get5MatchKey`, `legacyMatchKey` |
+
+    Endpoints protected by user authentication do **not** return `401` when you are not
+    logged in: they answer `302 Found` with a redirect to `/auth/steam`.
+
+    ## Roles
+    Users carry `admin` and `super_admin` flags. Many endpoints return more data, or allow
+    acting on other users' resources, when the caller is an admin or super admin. Those
+    differences are described per endpoint.
+
+    ## Real-time streams
+    Endpoints ending in `/stream` are [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+    feeds (`text/event-stream`). Each message has an `event:` name and a JSON `data:` payload,
+    and a new message is pushed whenever the underlying data changes. Consume them with
+    `EventSource`, not with Swagger UI's "Try it out".
+  license:
+    name: MIT
+    url: http://opensource.org/licenses/MIT
+  contact:
+    name: G5API on GitHub
+    url: https://github.com/phlexplexico/G5API
+externalDocs:
+  description: Get5 event and forward reference
+  url: https://splewis.github.io/get5/latest/events.html
+servers:
+  - url: ../
+    description: This server (resolved relative to /api-docs/openapi.yaml, so it also works behind a path prefix)
+  - url: http://localhost:3301
+    description: Local development
+security:
+  - sessionCookie: []
+  - userApiKey: []
+tags:
+  - name: auth
+    description: Login, registration and session state.
+  - name: users
+    description: User accounts and roles.
+  - name: teams
+    description: Teams and their rosters.
+  - name: servers
+    description: Game servers registered with the system.
+  - name: matches
+    description: Matches, their configuration and live data.
+  - name: match control
+    description: Live actions performed on a match's game server over RCON.
+  - name: vetoes
+    description: Map pick/ban history for matches.
+  - name: veto sides
+    description: Side choices made after a map pick.
+  - name: mapstats
+    description: Per-map results inside a match.
+  - name: playerstats
+    description: Aggregate player statistics per map.
+  - name: playerstats extra
+    description: Per-kill detail (who killed whom, with what).
+  - name: seasons
+    description: Seasons / tournaments that group matches.
+  - name: leaderboard
+    description: Team and player leaderboards.
+  - name: maps
+    description: Per-user map pools.
+  - name: queue
+    description: Pick-up game (PUG) queues that turn into matches when full.
+  - name: dathost
+    description: DatHost credentials for provisioning servers on demand.
+  - name: game server (v2)
+    description: Callbacks sent by the Get5 plugin (current event-based API).
+  - name: game server (legacy)
+    description: Callbacks used by older Get5 plugin versions (get5_apistats).
+
+paths:
+  # ---------------------------------------------------------------- auth
+  /:
+    get:
+      tags: [auth]
+      summary: Welcome / auth check
+      description: Returns a greeting when authenticated. Useful to verify credentials.
+      operationId: getRoot
+      responses:
+        '200':
+          description: Authenticated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+              example: { message: Welcome to G5API! }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+  /isloggedin:
+    get:
+      tags: [auth]
+      summary: Current session user
+      description: Returns the logged-in user, or `false` when there is no session.
+      operationId: isLoggedIn
+      security: []
+      responses:
+        '200':
+          description: The session user, or `false`.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SessionUser'
+                  - type: boolean
+                    const: false
+  /auth/steam:
+    get:
+      tags: [auth]
+      summary: Start Steam login
+      description: Redirects the browser to Steam's OpenID login page.
+      operationId: steamLogin
+      security: []
+      responses:
+        '302': { description: Redirect to Steam. }
+  /auth/steam/return:
+    get:
+      tags: [auth]
+      summary: Steam login callback
+      description: Steam redirects here after login. On success the session cookie is set and the browser is redirected to the configured `server.clientHome`.
+      operationId: steamReturn
+      security: []
+      responses:
+        '302': { description: Redirect to the client home page (or `/` on failure). }
+  /logout:
+    get:
+      tags: [auth]
+      summary: Log out
+      operationId: logout
+      responses:
+        '302': { description: Session destroyed; redirect to `/`. }
+  /login:
+    post:
+      tags: [auth]
+      summary: Log in with username and password
+      description: Local login. Only available when `server.localLoginEnabled` is true. Body is a plain object.
+      operationId: localLogin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: |
+            Login result. Failures are also returned with this status;
+            check `message`. On success the `G5API` session cookie is set.
+          headers:
+            Set-Cookie:
+              schema: { type: string, example: G5API=s%3A...; Path=/; HttpOnly }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+              examples:
+                success: { value: { message: Success! } }
+  /register:
+    post:
+      tags: [auth]
+      summary: Register a local account
+      description: Creates a local account linked to a Steam ID and logs it in. Body is a plain object.
+      operationId: localRegister
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '200':
+          description: Registration result. Failures are also returned with this status; check `message`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+
+  # ---------------------------------------------------------------- users
+  /users:
+    get:
+      tags: [users]
+      summary: List users
+      operationId: listUsers
+      security: []
+      responses:
+        '200':
+          description: All users.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users: { type: array, items: { $ref: '#/components/schemas/User' } }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [users]
+      summary: Create a user
+      description: Admin only. Creates a user record for a Steam ID.
+      operationId: createUser
+      requestBody: { $ref: '#/components/requestBodies/UserCreate' }
+      responses:
+        '200':
+          description: User created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [users]
+      summary: Update a user
+      description: |
+        Users may update themselves; admins may update anyone. Only super admins can grant
+        `super_admin`. Set `new_api: true` to rotate the caller's API key; set
+        `password` (plus `old_password` if one exists) to change the local password, or
+        `force_reset: true` to clear it.
+      operationId: updateUser
+      requestBody: { $ref: '#/components/requestBodies/UserUpdate' }
+      responses:
+        '200':
+          description: User updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+              example: { message: User successfully updated! }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+  /users/{user_id}:
+    get:
+      tags: [users]
+      summary: Get a user
+      description: Looks up by database ID or Steam ID. The API key and Challonge key are only returned to the user themself or a super admin.
+      operationId: getUser
+      security: []
+      parameters: [ { $ref: '#/components/parameters/UserIdOrSteamId' } ]
+      responses:
+        '200':
+          description: The user.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /users/{user_id}/steam:
+    get:
+      tags: [users]
+      summary: Get a user's Steam profile URL
+      operationId: getUserSteamUrl
+      security: []
+      parameters: [ { $ref: '#/components/parameters/UserIdOrSteamId' } ]
+      responses:
+        '200':
+          description: Steam community profile URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri, example: 'https://steamcommunity.com/profiles/76561198000000000' }
+        '500': { $ref: '#/components/responses/Error' }
+  /users/{user_id}/recent:
+    get:
+      tags: [users]
+      summary: A user's recent matches
+      description: Last five matches the user played in.
+      operationId: getUserRecentMatches
+      security: []
+      parameters: [ { $ref: '#/components/parameters/UserIdOrSteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- teams
+  /teams:
+    get:
+      tags: [teams]
+      summary: List teams
+      operationId: listTeams
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/TeamList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [teams]
+      summary: Create a team
+      operationId: createTeam
+      requestBody: { $ref: '#/components/requestBodies/TeamCreate' }
+      responses:
+        '200':
+          description: Team created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+              example: { message: Team successfully inserted., id: 12 }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [teams]
+      summary: Update a team
+      description: Owner or super admin. Players listed in `auth_name` are added or updated; super admins may reassign `user_id`.
+      operationId: updateTeam
+      requestBody: { $ref: '#/components/requestBodies/TeamUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [teams]
+      summary: Delete a team or remove a member
+      description: |
+        With only `team_id`, deletes the team (fails if map stats reference it). With
+        `steam_id` as well, removes just that player from the roster.
+      operationId: deleteTeam
+      requestBody:
+        $ref: '#/components/requestBodies/TeamDelete'
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /teams/myteams:
+    get:
+      tags: [teams]
+      summary: Teams owned by the caller
+      operationId: listMyTeams
+      responses:
+        '200': { $ref: '#/components/responses/TeamList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /teams/challonge:
+    post:
+      tags: [teams]
+      summary: Import teams from Challonge
+      description: Bulk-creates empty teams from the participants of a Challonge tournament. Requires the caller to have a Challonge API key set.
+      operationId: importChallongeTeams
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [tournament_id]
+                properties:
+                  tournament_id: { type: string, description: Challonge tournament ID or URL slug. }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+  /teams/{team_id}:
+    get:
+      tags: [teams]
+      summary: Get a team
+      operationId: getTeam
+      security: []
+      parameters: [ { $ref: '#/components/parameters/TeamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/SingleTeam' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /teams/{team_id}/basic:
+    get:
+      tags: [teams]
+      summary: Get a team without its roster
+      operationId: getTeamBasic
+      security: []
+      parameters: [ { $ref: '#/components/parameters/TeamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/SingleTeam' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /teams/{team_id}/recent:
+    get:
+      tags: [teams]
+      summary: A team's recent matches
+      operationId: getTeamRecentMatches
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TeamId'
+        - name: limit
+          in: query
+          description: Number of matches to return.
+          schema: { type: integer, default: 5, minimum: 1 }
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '500': { $ref: '#/components/responses/Error' }
+  /teams/{team_id}/result/{match_id}:
+    get:
+      tags: [teams]
+      summary: A team's result in a match
+      description: Returns a human-readable string such as "Won 2:1 vs Foo".
+      operationId: getTeamMatchResult
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TeamId'
+        - $ref: '#/components/parameters/MatchId'
+      responses:
+        '200':
+          description: Result string.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { type: string }
+        '404':
+          description: Team did not play in this match.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { type: string, example: Team did not participate in match. }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- servers
+  /servers:
+    get:
+      tags: [servers]
+      summary: List servers
+      description: Admins see every server; super admins also receive RCON passwords. Regular users see public servers and their own.
+      operationId: listServers
+      responses:
+        '200': { $ref: '#/components/responses/ServerList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [servers]
+      summary: Register a server
+      description: Saves the server and pings it over RCON. The server is saved even if the ping fails.
+      operationId: createServer
+      requestBody: { $ref: '#/components/requestBodies/ServerCreate' }
+      responses:
+        '200':
+          description: Server saved. `id` is omitted when the server did not respond.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [servers]
+      summary: Update a server
+      description: Owner or super admin.
+      operationId: updateServer
+      requestBody: { $ref: '#/components/requestBodies/ServerUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [servers]
+      summary: Delete a server
+      description: Owner or super admin. Servers that are in use cannot be deleted.
+      operationId: deleteServer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [server_id]
+                properties:
+                  server_id: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /servers/publiccount:
+    get:
+      tags: [servers]
+      summary: Count public servers
+      operationId: countPublicServers
+      security: []
+      responses:
+        '200':
+          description: Number of public servers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  servers: { type: integer, example: 3 }
+        '500': { $ref: '#/components/responses/Error' }
+  /servers/available:
+    get:
+      tags: [servers]
+      summary: List servers available for a new match
+      description: Servers that are not in use and that the caller may use (own + public; all for admins).
+      operationId: listAvailableServers
+      responses:
+        '200': { $ref: '#/components/responses/ServerList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+  /servers/myservers:
+    get:
+      tags: [servers]
+      summary: Servers owned by the caller
+      operationId: listMyServers
+      responses:
+        '200': { $ref: '#/components/responses/ServerList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+  /servers/{server_id}:
+    get:
+      tags: [servers]
+      summary: Get a server
+      description: Owner or super admin. RCON password is decrypted in the response.
+      operationId: getServer
+      parameters: [ { $ref: '#/components/parameters/ServerId' } ]
+      responses:
+        '200':
+          description: The server.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  server: { $ref: '#/components/schemas/Server' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /servers/{server_id}/status:
+    get:
+      tags: [servers]
+      summary: Check a server is online and up to date
+      operationId: getServerStatus
+      parameters: [ { $ref: '#/components/parameters/ServerId' } ]
+      responses:
+        '200':
+          description: Server is alive and up to date.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '408':
+          description: Server did not respond over RCON in time.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '412':
+          description: Game server needs an update.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- matches
+  /matches:
+    get:
+      tags: [matches]
+      summary: List matches
+      description: Public (non-private) matches.
+      operationId: listMatches
+      security: []
+      parameters: [ { $ref: '#/components/parameters/Ascending' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [matches]
+      summary: Create a match
+      description: |
+        Creates a match and, unless `ignore_server` is true, loads it onto the game server
+        (`get5_loadmatch_url`). Set `use_dathost: true` (without `server_id`) to provision a
+        DatHost server on the fly; this requires `PUT /dathost-config` first.
+      operationId: createMatch
+      requestBody: { $ref: '#/components/requestBodies/MatchCreate' }
+      responses:
+        '200':
+          description: Match created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+              example: { message: Match inserted successfully!, id: 42 }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: The selected server is already in use.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Error' }
+        '502':
+          description: DatHost failed to provision a server.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '503':
+          description: DatHost is not configured for this user.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+    put:
+      tags: [matches]
+      summary: Update a match
+      description: |
+        Owner or admin. Setting `forfeit`, `cancelled` or `end_time` finalizes the match and
+        frees its server (ending it on the server unless `ignore_server` is true).
+      operationId: updateMatch
+      requestBody: { $ref: '#/components/requestBodies/MatchUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: The new server is already in use.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [matches]
+      summary: Delete a match (or all cancelled matches)
+      description: |
+        Deletes one cancelled match by `match_id`, or with `all_cancelled: true` deletes
+        every cancelled match the caller owns (all of them for super admins). Only
+        cancelled matches can be deleted.
+      operationId: deleteMatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                properties:
+                  match_id: { type: integer }
+                  all_cancelled: { type: boolean, default: false }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/mymatches:
+    get:
+      tags: [matches]
+      summary: Matches owned by the caller
+      operationId: listMyMatches
+      parameters: [ { $ref: '#/components/parameters/Ascending' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/limit/{limiter}:
+    get:
+      tags: [matches]
+      summary: Most recent N matches
+      operationId: listMatchesLimited
+      security: []
+      parameters:
+        - name: limiter
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/page/{firstvalue}&{lastvalue}:
+    get:
+      tags: [matches]
+      summary: Page through matches
+      description: Returns matches using `LIMIT firstvalue, lastvalue` semantics (offset, count).
+      operationId: listMatchesPaged
+      security: []
+      parameters:
+        - { name: firstvalue, in: path, required: true, schema: { type: integer, minimum: 0 }, description: Offset. }
+        - { name: lastvalue, in: path, required: true, schema: { type: integer, minimum: 1 }, description: Count. }
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/{match_id}:
+    get:
+      tags: [matches]
+      summary: Get a match
+      description: Private matches are only shown to their owner, players on the teams, or admins. The match API key is only included for the owner or a super admin.
+      operationId: getMatch
+      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200':
+          description: The match.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  match: { $ref: '#/components/schemas/Match' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/{match_id}/stream:
+    get:
+      tags: [matches]
+      summary: Stream a match
+      description: 'SSE feed; emits `event: matches` with the match object whenever it changes.'
+      operationId: streamMatch
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /matches/{match_id}/config:
+    get:
+      tags: [matches]
+      summary: Get5 match config
+      description: The JSON config the game server loads through `get5_loadmatch_url`.
+      operationId: getMatchConfig
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200':
+          description: Get5 match configuration.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchConfig' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/{match_id}/paused:
+    get:
+      tags: [matches]
+      summary: Match pause state
+      operationId: getMatchPause
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200':
+          description: Last pause information.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matchPauseInfo: { type: array, items: { $ref: '#/components/schemas/MatchPause' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/{match_id}/paused/stream:
+    get:
+      tags: [matches]
+      summary: Stream match pause state
+      description: 'SSE feed; emits `event: matches` with the pause object whenever it changes.'
+      operationId: streamMatchPause
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+  /matches/{match_id}/bombs:
+    get:
+      tags: [matches]
+      summary: Bomb plants and defuses
+      operationId: getMatchBombs
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200':
+          description: Bomb events for the match.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bombInfo: { type: array, items: { $ref: '#/components/schemas/BombInfo' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /matches/{match_id}/bombs/stream:
+    get:
+      tags: [matches]
+      summary: Stream bomb events
+      description: 'SSE feed; emits `event: bomb_info` with the bomb event list.'
+      operationId: streamMatchBombs
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- match control
+  /matches/{match_id}/forfeit/{winner_id}:
+    get:
+      tags: [match control]
+      summary: Forfeit a match
+      description: Owner or admin. Ends the match with the given team (1 or 2) as winner and frees the server.
+      operationId: forfeitMatch
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - name: winner_id
+          in: path
+          required: true
+          schema: { type: integer, enum: [1, 2] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/cancel:
+    get:
+      tags: [match control]
+      summary: Cancel a match
+      operationId: cancelMatch
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/restart:
+    get:
+      tags: [match control]
+      summary: Restart a match
+      description: Clears map stats, player stats and vetoes, and reloads the config on the server.
+      operationId: restartMatch
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/pause:
+    get:
+      tags: [match control]
+      summary: Pause a match
+      operationId: pauseMatch
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/unpause:
+    get:
+      tags: [match control]
+      summary: Unpause a match
+      operationId: unpauseMatch
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/rcon:
+    put:
+      tags: [match control]
+      summary: Send an RCON command
+      description: Admin, or a user who owns the match's server.
+      operationId: sendRcon
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [rcon_command]
+                properties:
+                  rcon_command: { type: string, example: get5_status }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/adduser:
+    put:
+      tags: [match control]
+      summary: Add a player to a team on the live server
+      operationId: addMatchPlayer
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody: { $ref: '#/components/requestBodies/MatchPlayerAdd' }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/addcoach:
+    put:
+      tags: [match control]
+      summary: Add a coach to a team on the live server
+      operationId: addMatchCoach
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody: { $ref: '#/components/requestBodies/MatchPlayerAdd' }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/addspec:
+    put:
+      tags: [match control]
+      summary: Add a spectator on the live server
+      operationId: addMatchSpectator
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody: { $ref: '#/components/requestBodies/SteamIdOnly' }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/removeuser:
+    put:
+      tags: [match control]
+      summary: Remove a player from the live server's match
+      operationId: removeMatchPlayer
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody: { $ref: '#/components/requestBodies/SteamIdOnly' }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/backup:
+    get:
+      tags: [match control]
+      summary: List backups on the game server
+      operationId: listServerBackups
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+    post:
+      tags: [match control]
+      summary: Restore a backup stored on the game server
+      operationId: restoreServerBackup
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [backup_name]
+                properties:
+                  backup_name: { type: string, example: get5_backup_match42_map0_round5.cfg }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /matches/{match_id}/backup/remote:
+    get:
+      tags: [match control]
+      summary: List backups stored by G5API
+      description: Backups uploaded by the game server to G5API (see `POST /v2/backup`).
+      operationId: listRemoteBackups
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200':
+          description: Backup file names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  response: { type: array, items: { type: string } }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+    post:
+      tags: [match control]
+      summary: Restore a G5API-stored backup onto a server
+      description: Admin only. Loads a stored backup onto `server_id` (which may differ from the original server) and moves the match there.
+      operationId: restoreRemoteBackup
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [server_id, backup_file]
+                properties:
+                  server_id: { type: integer }
+                  backup_file: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/RconResult' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+
+  # ---------------------------------------------------------------- vetoes
+  /vetoes:
+    get:
+      tags: [vetoes]
+      summary: List all vetoes
+      operationId: listVetoes
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/VetoList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [vetoes]
+      summary: Add a veto
+      operationId: createVeto
+      requestBody: { $ref: '#/components/requestBodies/VetoCreate' }
+      responses:
+        '200':
+          description: Veto added.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [vetoes]
+      summary: Update a veto
+      operationId: updateVeto
+      requestBody: { $ref: '#/components/requestBodies/VetoUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [vetoes]
+      summary: Delete all vetoes of a match
+      operationId: deleteVetoes
+      requestBody: { $ref: '#/components/requestBodies/MatchIdOnly' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+  /vetoes/{match_id}:
+    get:
+      tags: [vetoes]
+      summary: Vetoes of a match
+      operationId: getMatchVetoes
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/VetoList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /vetoes/{match_id}/stream:
+    get:
+      tags: [vetoes]
+      summary: Stream vetoes of a match
+      description: 'SSE feed; emits `event: vetodata` with the veto list.'
+      operationId: streamMatchVetoes
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+
+  # ---------------------------------------------------------------- veto sides
+  /vetosides:
+    get:
+      tags: [veto sides]
+      summary: List all side choices
+      operationId: listVetoSides
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/VetoSideList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [veto sides]
+      summary: Add a side choice
+      description: Links to the matching veto row (same match, map and opposite team).
+      operationId: createVetoSide
+      requestBody: { $ref: '#/components/requestBodies/VetoSideCreate' }
+      responses:
+        '200':
+          description: Side choice added.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [veto sides]
+      summary: Update a side choice
+      operationId: updateVetoSide
+      requestBody: { $ref: '#/components/requestBodies/VetoSideUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [veto sides]
+      summary: Delete all side choices of a match
+      operationId: deleteVetoSides
+      requestBody: { $ref: '#/components/requestBodies/MatchIdOnly' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+  /vetosides/{match_id}:
+    get:
+      tags: [veto sides]
+      summary: Side choices of a match
+      operationId: getMatchVetoSides
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/VetoSideList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /vetosides/{match_id}/stream:
+    get:
+      tags: [veto sides]
+      summary: Stream side choices of a match
+      description: 'SSE feed; emits `event: vetosidedata` with the side choice list.'
+      operationId: streamMatchVetoSides
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+
+  # ---------------------------------------------------------------- mapstats
+  /mapstats:
+    get:
+      tags: [mapstats]
+      summary: List all map stats
+      operationId: listMapStats
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/MapStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [mapstats]
+      summary: Create map stats
+      operationId: createMapStats
+      requestBody: { $ref: '#/components/requestBodies/MapStatsCreate' }
+      responses:
+        '200':
+          description: Map stats created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [mapstats]
+      summary: Update map stats
+      operationId: updateMapStats
+      requestBody: { $ref: '#/components/requestBodies/MapStatsUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [mapstats]
+      summary: Delete map stats
+      operationId: deleteMapStats
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [map_stats_id]
+                properties:
+                  map_stats_id: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+  /mapstats/{match_id}:
+    get:
+      tags: [mapstats]
+      summary: Map stats of a match
+      operationId: getMatchMapStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MapStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /mapstats/{match_id}/stream:
+    get:
+      tags: [mapstats]
+      summary: Stream map stats of a match
+      description: 'SSE feed; emits `event: mapstats` with the map stats list.'
+      operationId: streamMatchMapStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+  /mapstats/{match_id}/{map_number}:
+    get:
+      tags: [mapstats]
+      summary: Map stats of one map in a match
+      operationId: getMapStats
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      responses:
+        '200':
+          description: Map stats.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mapstat: { $ref: '#/components/schemas/MapStats' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /mapstats/{match_id}/{map_number}/stream:
+    get:
+      tags: [mapstats]
+      summary: Stream map stats of one map
+      description: 'SSE feed; emits `event: mapstats`.'
+      operationId: streamMapStats
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+
+  # ---------------------------------------------------------------- playerstats
+  /playerstats:
+    get:
+      tags: [playerstats]
+      summary: List all player stats
+      operationId: listPlayerStats
+      security: []
+      responses:
+        '200':
+          description: All player stats.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playerStats: { type: array, items: { $ref: '#/components/schemas/PlayerStats' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [playerstats]
+      summary: Create player stats
+      description: Match owner/admin, or anyone presenting the match `api_key` in the body.
+      operationId: createPlayerStats
+      requestBody: { $ref: '#/components/requestBodies/PlayerStatsWrite' }
+      responses:
+        '200':
+          description: Player stats created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [playerstats]
+      summary: Update (or insert) player stats
+      description: Updates the row for `steam_id` + `map_id`, inserting it if missing.
+      operationId: updatePlayerStats
+      requestBody: { $ref: '#/components/requestBodies/PlayerStatsWrite' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [playerstats]
+      summary: Delete player stats of a finished match
+      description: |
+        Only allowed once the match is finished (cancelled, forfeit or ended).
+        **Note:** this route has no authentication middleware; the ownership check only
+        runs when a session user is present.
+      operationId: deletePlayerStats
+      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
+      requestBody: { $ref: '#/components/requestBodies/MatchIdOnly' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '401':
+          description: Match is still live.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/unique:
+    get:
+      tags: [playerstats]
+      summary: Count unique players
+      operationId: countUniquePlayers
+      security: []
+      responses:
+        '200':
+          description: Number of distinct players with stats.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/match/{match_id}:
+    get:
+      tags: [playerstats]
+      summary: Player stats of a match
+      operationId: getMatchPlayerStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/PlayerStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/match/{match_id}/stream:
+    get:
+      tags: [playerstats]
+      summary: Stream player stats of a match
+      description: 'SSE feed; emits `event: playerstats`.'
+      operationId: streamMatchPlayerStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+  /playerstats/{steam_id}:
+    get:
+      tags: [playerstats]
+      summary: All stats for a player
+      operationId: getPlayerStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/PlayerStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/{steam_id}/pug:
+    get:
+      tags: [playerstats]
+      summary: A player's stats in PUG matches
+      operationId: getPlayerPugStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/PlayerStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/{steam_id}/official:
+    get:
+      tags: [playerstats]
+      summary: A player's stats in official (non-PUG) matches
+      operationId: getPlayerOfficialStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/PlayerStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/{steam_id}/season/{season_id}:
+    get:
+      tags: [playerstats]
+      summary: A player's stats in a season
+      operationId: getPlayerSeasonStats
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/SteamId'
+        - $ref: '#/components/parameters/SeasonId'
+      responses:
+        '200': { $ref: '#/components/responses/PlayerStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstats/{steam_id}/recent:
+    get:
+      tags: [playerstats]
+      summary: A player's recent matches
+      operationId: getPlayerRecentMatches
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MatchList' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- playerstats extra
+  /playerstatsextra:
+    get:
+      tags: [playerstats extra]
+      summary: List all kill events
+      operationId: listExtraStats
+      security: []
+      responses:
+        '200':
+          description: All kill events.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playerStatExtra: { type: array, items: { $ref: '#/components/schemas/PlayerStatsExtra' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [playerstats extra]
+      summary: Create a kill event
+      description: Match owner/admin, or anyone presenting the match `api_key` in the body.
+      operationId: createExtraStats
+      requestBody: { $ref: '#/components/requestBodies/ExtraStatsWrite' }
+      responses:
+        '200':
+          description: Kill event created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [playerstats extra]
+      summary: Update a kill event
+      operationId: updateExtraStats
+      requestBody: { $ref: '#/components/requestBodies/ExtraStatsWrite' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '422': { $ref: '#/components/responses/MatchFinished' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [playerstats extra]
+      summary: Delete kill events of a finished match
+      description: |
+        Only allowed once the match is finished.
+        **Note:** this route has no authentication middleware; the ownership check only
+        runs when a session user is present.
+      operationId: deleteExtraStats
+      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
+      requestBody: { $ref: '#/components/requestBodies/MatchIdOnly' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '401':
+          description: Match is still live.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstatsextra/match/{match_id}:
+    get:
+      tags: [playerstats extra]
+      summary: Kill events of a match
+      operationId: getMatchExtraStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/ExtraStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstatsextra/match/{match_id}/stream:
+    get:
+      tags: [playerstats extra]
+      summary: Stream kill events of a match
+      description: 'SSE feed; emits `event: playerstatextras`.'
+      operationId: streamMatchExtraStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+  /playerstatsextra/{steam_id}:
+    get:
+      tags: [playerstats extra]
+      summary: All kill events for a player
+      operationId: getPlayerExtraStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/ExtraStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstatsextra/{steam_id}/pug:
+    get:
+      tags: [playerstats extra]
+      summary: A player's kill events in PUG matches
+      operationId: getPlayerPugExtraStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/ExtraStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstatsextra/{steam_id}/official:
+    get:
+      tags: [playerstats extra]
+      summary: A player's kill events in official matches
+      operationId: getPlayerOfficialExtraStats
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/ExtraStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /playerstatsextra/{steam_id}/season/{season_id}:
+    get:
+      tags: [playerstats extra]
+      summary: A player's kill events in a season
+      operationId: getPlayerSeasonExtraStats
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/SteamId'
+        - $ref: '#/components/parameters/SeasonId'
+      responses:
+        '200': { $ref: '#/components/responses/ExtraStatsList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- seasons
+  /seasons:
+    get:
+      tags: [seasons]
+      summary: List seasons
+      operationId: listSeasons
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/SeasonList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [seasons]
+      summary: Create a season
+      operationId: createSeason
+      requestBody: { $ref: '#/components/requestBodies/SeasonCreate' }
+      responses:
+        '200':
+          description: Season created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [seasons]
+      summary: Update a season
+      description: Owner or super admin. `season_cvar` replaces the season's default cvars.
+      operationId: updateSeason
+      requestBody: { $ref: '#/components/requestBodies/SeasonUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [seasons]
+      summary: Delete a season
+      description: |
+        Matches linked to the season have their `season_id` set to NULL.
+        **Note:** this route has no authentication middleware; the ownership check only
+        runs when a session user is present.
+      operationId: deleteSeason
+      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [season_id]
+                properties:
+                  season_id: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /seasons/myseasons:
+    get:
+      tags: [seasons]
+      summary: Seasons owned by the caller
+      operationId: listMySeasons
+      responses:
+        '200': { $ref: '#/components/responses/SeasonList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /seasons/myseasons/available:
+    get:
+      tags: [seasons]
+      summary: Seasons the caller can attach new matches to
+      description: Seasons that have not ended. Super admins see every such season.
+      operationId: listMyAvailableSeasons
+      responses:
+        '200': { $ref: '#/components/responses/SeasonList' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /seasons/challonge:
+    post:
+      tags: [seasons]
+      summary: Create a season from a Challonge tournament
+      description: Requires a Challonge API key on the caller's account. Match results are reported back to Challonge as matches finish.
+      operationId: importChallongeSeason
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [tournament_id]
+                properties:
+                  tournament_id: { type: string, description: Challonge tournament ID or URL slug. }
+                  import_teams: { type: boolean, default: false, description: Also create teams for current participants. }
+      responses:
+        '200':
+          description: Season created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CreatedResponse'
+                  - type: object
+                    properties:
+                      chal_res: { type: string, format: date-time, description: Tournament creation time on Challonge. }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+  /seasons/{season_id}:
+    get:
+      tags: [seasons]
+      summary: Get a season and its matches
+      operationId: getSeason
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SeasonId' } ]
+      responses:
+        '200':
+          description: Season and matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matches: { type: array, items: { $ref: '#/components/schemas/Match' } }
+                  season: { $ref: '#/components/schemas/Season' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /seasons/{season_id}/cvar:
+    get:
+      tags: [seasons]
+      summary: Default cvars of a season
+      operationId: getSeasonCvars
+      parameters: [ { $ref: '#/components/parameters/SeasonId' } ]
+      responses:
+        '200':
+          description: Map of cvar name to value.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CvarMap' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- leaderboard
+  /leaderboard:
+    get:
+      tags: [leaderboard]
+      summary: Lifetime team leaderboard
+      operationId: getTeamLeaderboard
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/TeamLeaderboard' }
+        '500': { $ref: '#/components/responses/Error' }
+  /leaderboard/{season_id}:
+    get:
+      tags: [leaderboard]
+      summary: Team leaderboard for a season
+      operationId: getSeasonTeamLeaderboard
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SeasonId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/TeamLeaderboard' }
+        '500': { $ref: '#/components/responses/Error' }
+  /leaderboard/players:
+    get:
+      tags: [leaderboard]
+      summary: Lifetime player leaderboard (official matches)
+      operationId: getPlayerLeaderboard
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/PlayerLeaderboard' }
+        '500': { $ref: '#/components/responses/Error' }
+  /leaderboard/players/pug:
+    get:
+      tags: [leaderboard]
+      summary: Lifetime player leaderboard (PUG matches)
+      operationId: getPugPlayerLeaderboard
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/PlayerLeaderboard' }
+        '500': { $ref: '#/components/responses/Error' }
+  /leaderboard/players/{season_id}:
+    get:
+      tags: [leaderboard]
+      summary: Player leaderboard for a season
+      operationId: getSeasonPlayerLeaderboard
+      security: []
+      parameters: [ { $ref: '#/components/parameters/SeasonId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/PlayerLeaderboard' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- maps
+  /maps:
+    get:
+      tags: [maps]
+      summary: All users' map pools
+      operationId: listMaps
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/MapList' }
+        '500': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [maps]
+      summary: Add a map to the caller's pool
+      operationId: createMap
+      requestBody: { $ref: '#/components/requestBodies/MapCreate' }
+      responses:
+        '200':
+          description: Map added.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedResponse' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [maps]
+      summary: Update a map in the caller's pool
+      operationId: updateMap
+      requestBody: { $ref: '#/components/requestBodies/MapUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [maps]
+      summary: Remove a map from the caller's pool
+      operationId: deleteMap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '412': { $ref: '#/components/responses/NoData' }
+        '500': { $ref: '#/components/responses/Error' }
+  /maps/{user_id}:
+    get:
+      tags: [maps]
+      summary: A user's map pool
+      operationId: getUserMaps
+      security: []
+      parameters: [ { $ref: '#/components/parameters/UserIdOrSteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MapList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /maps/{user_id}/enabled:
+    get:
+      tags: [maps]
+      summary: A user's enabled maps
+      operationId: getUserEnabledMaps
+      security: []
+      parameters: [ { $ref: '#/components/parameters/UserIdOrSteamId' } ]
+      responses:
+        '200': { $ref: '#/components/responses/MapList' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- queue
+  /queue:
+    get:
+      tags: [queue]
+      summary: List queues visible to the caller
+      operationId: listQueues
+      responses:
+        '200':
+          description: Queues.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/QueueDescriptor' } }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '500': { $ref: '#/components/responses/QueueError' }
+    post:
+      tags: [queue]
+      summary: Create a queue
+      description: The caller becomes the owner. Queues expire after `server.queueTTL` seconds.
+      operationId: createQueue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [maxPlayers]
+                properties:
+                  maxPlayers: { type: integer, minimum: 1, example: 10 }
+                  private: { type: boolean, default: false, description: Hide from public listings. }
+                  game: { $ref: '#/components/schemas/Game' }
+      responses:
+        '200':
+          description: Queue created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  url: { type: string, format: uri, description: Link to the new queue. }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/QueueError' }
+        '500': { $ref: '#/components/responses/QueueError' }
+    delete:
+      tags: [queue]
+      summary: Delete a queue
+      description: Owner, admin or super admin.
+      operationId: deleteQueue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                required: [slug]
+                properties:
+                  slug: { type: string }
+      responses:
+        '200':
+          description: Queue deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  success: { type: boolean }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/QueueError' }
+        '404': { $ref: '#/components/responses/QueueError' }
+        '500': { $ref: '#/components/responses/QueueError' }
+  /queue/{slug}:
+    get:
+      tags: [queue]
+      summary: Get a queue
+      operationId: getQueue
+      security: []
+      parameters: [ { $ref: '#/components/parameters/QueueSlug' } ]
+      responses:
+        '200':
+          description: The queue.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QueueDescriptor' }
+        '404': { $ref: '#/components/responses/QueueError' }
+        '500': { $ref: '#/components/responses/QueueError' }
+    put:
+      tags: [queue]
+      summary: Join or leave a queue
+      description: |
+        Adds or removes the caller. When the queue fills up, teams are generated
+        (balanced by rating), a match is created on an available server and the
+        response includes `matchId`.
+      operationId: joinLeaveQueue
+      parameters: [ { $ref: '#/components/parameters/QueueSlug' } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                type: object
+                properties:
+                  action: { type: string, enum: [join, leave], default: join }
+      responses:
+        '200':
+          description: Done. `matchId` is present when this join filled the queue.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  matchId: { type: integer }
+                  message: { type: string }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/QueueError' }
+        '412':
+          description: Queue is full but no server is available to host the match.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500': { $ref: '#/components/responses/QueueError' }
+  /queue/{slug}/players:
+    get:
+      tags: [queue]
+      summary: Players in a queue
+      operationId: listQueuePlayers
+      parameters: [ { $ref: '#/components/parameters/QueueSlug' } ]
+      responses:
+        '200':
+          description: Players currently queued.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/QueueItem' } }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '401': { $ref: '#/components/responses/QueueError' }
+        '500': { $ref: '#/components/responses/QueueError' }
+  /queue/{slug}/stream:
+    get:
+      tags: [queue]
+      summary: Stream queue state
+      description: 'SSE feed; emits `event: queue_state` with the queue snapshot on join/leave, plus a `match` object once a match is created.'
+      operationId: streamQueue
+      security: []
+      parameters: [ { $ref: '#/components/parameters/QueueSlug' } ]
+      responses:
+        '200':
+          description: Event stream. Each `data:` payload is a `QueueState` object (see Schemas).
+          content:
+            text/event-stream:
+              schema: { type: string, example: "event: queue_state\ndata: {\"name\":\"abc\",\"currentPlayers\":3}\n\n" }
+
+  # ---------------------------------------------------------------- dathost
+  /dathost-config:
+    get:
+      tags: [dathost]
+      summary: Get the caller's DatHost settings
+      description: Password and Steam token are masked as `********`.
+      operationId: getDathostConfig
+      responses:
+        '200':
+          description: Current settings (empty values when unset).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DathostConfigView' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+    put:
+      tags: [dathost]
+      summary: Save the caller's DatHost settings
+      description: Body is a plain object (not an array). Credentials are encrypted at rest.
+      operationId: putDathostConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DathostConfigInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  # ---------------------------------------------------------------- v2 game server
+  /v2:
+    post:
+      tags: [game server (v2)]
+      summary: Receive a Get5 event
+      description: |
+        Set `get5_remote_log_url` to this endpoint and `get5_remote_log_header_key` to
+        `Authorization` with the match API key as value (G5API does this automatically in
+        the match config). Handled events:
+
+        * Series flow: `map_picked`, `map_vetoed`, `side_picked`, `backup_loaded`, `map_result`, `series_end`
+        * Map flow: `going_live`, `round_start`, `round_end`, `player_death`, `bomb_planted`, `bomb_defused`, `game_paused`, `game_unpaused`
+        * Ignored with 200: `demo_upload_ended`
+
+        Other events return `202`. If the body has no `matchid`, it is looked up from the API key.
+        Rate limit: 30,000 requests per 15 minutes per match key.
+      operationId: postGet5Event
+      security: [ { get5MatchKey: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Get5Event' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '202':
+          description: Event type not implemented; ignored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '401':
+          description: Missing/invalid API key, unknown match, or match already finished.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /v2/demo:
+    post:
+      tags: [game server (v2)]
+      summary: Upload a demo
+      description: |
+        Target of `get5_demo_upload_url`. The `.dem` is zipped and linked to the map stats.
+        Only accepted within 8 minutes of the map ending, and only when `server.uploadDemos` is on.
+      operationId: uploadDemoV2
+      security: [ { get5MatchKey: [] } ]
+      parameters:
+        - { $ref: '#/components/parameters/Get5MatchIdHeader' }
+        - { $ref: '#/components/parameters/Get5MapNumberHeader' }
+        - name: Get5-FileName
+          in: header
+          required: true
+          description: Demo file name; must match `^[A-Za-z0-9._-]{1,120}\.dem$`.
+          schema: { type: string, example: 2024-01-01_42_de_inferno.dem }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Missing headers, invalid key, or upload window has passed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '403':
+          description: Demo uploads are disabled on this server.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Error' }
+  /v2/backup:
+    post:
+      tags: [game server (v2)]
+      summary: Upload a round backup
+      description: Target of `get5_remote_backup_url`. Stored under `public/backups/{match_id}/` and listed by `GET /matches/{match_id}/backup/remote`.
+      operationId: uploadBackupV2
+      security: [ { get5MatchKey: [] } ]
+      parameters:
+        - { $ref: '#/components/parameters/Get5MatchIdHeader' }
+        - { $ref: '#/components/parameters/Get5MapNumberHeader' }
+        - name: Get5-RoundNumber
+          in: header
+          required: true
+          schema: { type: integer, minimum: 0 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Missing headers or invalid key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '500': { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- legacy game server
+  /match/{match_id}/finish:
+    post:
+      tags: [game server (legacy)]
+      summary: Finish a series
+      operationId: legacyFinishMatch
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    winner: { type: string, enum: [team1, team2, none] }
+                    forfeit: { type: integer, enum: [0, 1], default: 0 }
+                    team1score: { type: integer }
+                    team2score: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/pause:
+    post:
+      tags: [game server (legacy)]
+      summary: Report a pause
+      operationId: legacyPause
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    pause_type: { type: string, example: tactical }
+                    team_paused: { type: string, enum: [team1, team2] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /match/{match_id}/unpause:
+    post:
+      tags: [game server (legacy)]
+      summary: Report an unpause
+      operationId: legacyUnpause
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    team_unpaused: { type: string, enum: [team1, team2] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/GameServerError' }
+  /match/{match_id}/vetoUpdate:
+    post:
+      tags: [game server (legacy)]
+      summary: Report a map pick or ban
+      operationId: legacyVetoUpdate
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    teamString: { type: string, enum: [team1, team2] }
+                    map: { type: string, example: de_inferno }
+                    pick_or_veto: { type: string, enum: [pick, ban] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/vetoSideUpdate:
+    post:
+      tags: [game server (legacy)]
+      summary: Report a side choice
+      operationId: legacyVetoSideUpdate
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters: [ { $ref: '#/components/parameters/MatchId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    teamString: { type: string, enum: [team1, team2] }
+                    map: { type: string }
+                    side: { type: string, enum: [CT, T, knife] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/start:
+    post:
+      tags: [game server (legacy)]
+      summary: Map started
+      operationId: legacyMapStart
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    mapname: { type: string, example: de_mirage }
+                    version_number: { type: string, description: Get5 plugin version. }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/update:
+    post:
+      tags: [game server (legacy)]
+      summary: Map score update
+      description: 'Rate limit: 1,000 requests per hour.'
+      operationId: legacyMapUpdate
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    team1score: { type: integer }
+                    team2score: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/finish:
+    post:
+      tags: [game server (legacy)]
+      summary: Map finished
+      operationId: legacyMapFinish
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    winner: { type: string, enum: [team1, team2, none] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/demo:
+    post:
+      tags: [game server (legacy)]
+      summary: Record a demo file name
+      operationId: legacyMapDemo
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - type: object
+                  properties:
+                    demoFile: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/demo/upload:
+    put:
+      tags: [game server (legacy)]
+      summary: Upload a demo (legacy)
+      description: Requires `server.uploadDemos`. The key must be sent in the `key` header.
+      operationId: legacyDemoUpload
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403':
+          description: Demo uploads are disabled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimpleResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/round/{round_number}/backup:
+    put:
+      tags: [game server (legacy)]
+      summary: Upload a round backup (legacy)
+      description: The key must be sent in the `key` header.
+      operationId: legacyRoundBackup
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+        - name: round_number
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+  /match/{match_id}/map/{map_number}/player/{steam_id}/update:
+    post:
+      tags: [game server (legacy)]
+      summary: Player stats update
+      description: 'Rate limit: 100 requests per minute.'
+      operationId: legacyPlayerUpdate
+      deprecated: true
+      security: [ { legacyMatchKey: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/MapNumber'
+        - $ref: '#/components/parameters/SteamId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LegacyKey'
+                - $ref: '#/components/schemas/PlayerStatCounters'
+                - type: object
+                  properties:
+                    name: { type: string }
+                    team: { type: string, enum: [team1, team2] }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Error' }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: G5API
+      description: Session cookie set after Steam login (`/auth/steam`) or `POST /login`.
+    userApiKey:
+      type: apiKey
+      in: header
+      name: user-api
+      description: '`<user_id>:<api_key>`. Generate a key with `PUT /users` and `new_api: true`.'
+    get5MatchKey:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: The match's API key (raw value, no `Bearer` prefix). Get5 sends it automatically.
+    legacyMatchKey:
+      type: apiKey
+      in: header
+      name: key
+      description: The match's API key. JSON endpoints also accept it as `key` in the body.
+
+  parameters:
+    MatchId:
+      name: match_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    TeamId:
+      name: team_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    ServerId:
+      name: server_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    SeasonId:
+      name: season_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    MapNumber:
+      name: map_number
+      in: path
+      required: true
+      description: Zero-based map index in the series.
+      schema: { type: integer, minimum: 0 }
+    SteamId:
+      name: steam_id
+      in: path
+      required: true
+      description: SteamID64.
+      schema: { type: string, example: '76561198000000000' }
+    UserIdOrSteamId:
+      name: user_id
+      in: path
+      required: true
+      description: Database user ID or SteamID64.
+      schema: { type: string, example: '1' }
+    QueueSlug:
+      name: slug
+      in: path
+      required: true
+      schema: { type: string }
+    Ascending:
+      name: asc
+      in: query
+      description: Return oldest first.
+      schema: { type: boolean, default: false }
+    Get5MatchIdHeader:
+      name: Get5-MatchId
+      in: header
+      required: true
+      schema: { type: integer }
+    Get5MapNumberHeader:
+      name: Get5-MapNumber
+      in: header
+      required: true
+      schema: { type: integer, minimum: 0 }
+
+  requestBodies:
+    UserCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [steam_id]
+              properties:
+                steam_id: { type: string }
+                name: { type: string }
+                admin: { $ref: '#/components/schemas/Flag' }
+                super_admin: { $ref: '#/components/schemas/Flag' }
+                small_image: { type: string, format: uri }
+                medium_image: { type: string, format: uri }
+                large_image: { type: string, format: uri }
+                challonge_api_key: { type: string }
+    UserUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              properties:
+                steam_id: { type: string, description: Identifies the user to update. }
+                name: { type: string }
+                admin: { $ref: '#/components/schemas/Flag' }
+                super_admin: { $ref: '#/components/schemas/Flag' }
+                small_image: { type: string, format: uri }
+                medium_image: { type: string, format: uri }
+                large_image: { type: string, format: uri }
+                new_api: { type: boolean, description: Generate a new API key. }
+                challonge_api_key: { type: string }
+                password: { type: string, format: password }
+                old_password: { type: string, format: password }
+                force_reset: { type: boolean, description: Clear the local password. }
+    TeamCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items: { $ref: '#/components/schemas/TeamInput' }
+    TeamUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [id]
+                  properties:
+                    id: { type: integer }
+                    user_id: { type: integer, description: New owner (super admin only). }
+                - $ref: '#/components/schemas/TeamInput'
+    TeamDelete:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [team_id]
+              properties:
+                team_id: { type: integer }
+                steam_id: { type: string, description: Remove only this member. }
+    ServerCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - $ref: '#/components/schemas/ServerInput'
+                - required: [ip_string, port, rcon_password]
+    ServerUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [server_id]
+                  properties:
+                    server_id: { type: integer }
+                    user_id: { type: integer, description: New owner (super admin only). }
+                - $ref: '#/components/schemas/ServerInput'
+    MatchCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - $ref: '#/components/schemas/MatchInput'
+                - required: [team1_id, team2_id, max_maps]
+    MatchUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [match_id]
+                  properties:
+                    match_id: { type: integer }
+                    user_id: { type: integer }
+                    end_time: { type: string, format: date-time }
+                    winner: { type: integer, description: Winning team ID. }
+                    forfeit: { $ref: '#/components/schemas/Flag' }
+                    cancelled: { $ref: '#/components/schemas/Flag' }
+                    team1_score: { type: integer }
+                    team2_score: { type: integer }
+                - $ref: '#/components/schemas/MatchInput'
+    MatchPlayerAdd:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [steam_id, team_id]
+              properties:
+                steam_id: { type: string, description: Any Steam ID format or profile URL. }
+                team_id: { type: string, enum: [team1, team2] }
+                nickname: { type: string }
+    SteamIdOnly:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [steam_id]
+              properties:
+                steam_id: { type: string }
+    MatchIdOnly:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [match_id]
+              properties:
+                match_id: { type: integer }
+    VetoCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items: { $ref: '#/components/schemas/VetoInput' }
+    VetoUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [veto_id]
+                  properties: { veto_id: { type: integer } }
+                - $ref: '#/components/schemas/VetoInput'
+    VetoSideCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items: { $ref: '#/components/schemas/VetoSideInput' }
+    VetoSideUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [veto_id]
+                  properties: { veto_id: { type: integer, description: ID of the veto side row. } }
+                - $ref: '#/components/schemas/VetoSideInput'
+    MapStatsCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [match_id, map_number, map_name]
+              properties:
+                match_id: { type: integer }
+                map_number: { type: integer, minimum: 0 }
+                map_name: { type: string }
+                start_time: { type: string, format: date-time }
+    MapStatsUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              required: [map_stats_id]
+              properties:
+                map_stats_id: { type: integer }
+                end_time: { type: string, format: date-time }
+                team1_score: { type: integer }
+                team2_score: { type: integer }
+                winner: { type: integer, description: Winning team ID. }
+                demo_file: { type: string }
+                map_name: { type: string }
+    PlayerStatsWrite:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [match_id, map_id, team_id, steam_id]
+                  properties:
+                    match_id: { type: integer }
+                    map_id: { type: integer, description: Map stats ID. }
+                    team_id: { type: integer }
+                    steam_id: { type: string }
+                    name: { type: string }
+                    api_key: { type: string, description: Match API key, as an alternative to user auth. }
+                - $ref: '#/components/schemas/PlayerStatCounters'
+    ExtraStatsWrite:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  properties:
+                    player_stat_id: { type: integer, description: Required for updates. }
+                    api_key: { type: string, description: Match API key, as an alternative to user auth. }
+                - $ref: '#/components/schemas/PlayerStatsExtra'
+    SeasonCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - $ref: '#/components/schemas/SeasonInput'
+                - required: [name, start_date]
+    SeasonUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [season_id]
+                  properties:
+                    season_id: { type: integer }
+                    user_id: { type: integer, description: New owner (super admin only). }
+                - $ref: '#/components/schemas/SeasonInput'
+    MapCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - $ref: '#/components/schemas/MapInput'
+                - required: [map_name]
+    MapUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+                - type: object
+                  required: [id]
+                  properties: { id: { type: integer } }
+                - $ref: '#/components/schemas/MapInput'
+
+  responses:
+    Success:
+      description: Success.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+    LoginRedirect:
+      description: Not authenticated. Redirects to `/auth/steam`.
+      headers:
+        Location:
+          schema: { type: string, example: /auth/steam }
+    BadRequest:
+      description: Invalid input.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+    Forbidden:
+      description: Authenticated, but not allowed to perform this action.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+          example: { message: User is not authorized to perform action. }
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+    NoData:
+      description: Required data was not provided.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+          example: { message: No update data has been provided. }
+    MatchFinished:
+      description: The match is already finished (cancelled, forfeit or ended).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+          example: { message: Match is already finished. }
+    RateLimited:
+      description: Rate limit exceeded.
+      content:
+        text/plain:
+          schema: { type: string, example: Too many requests from this IP. Please try again in an hour. }
+    Error:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SimpleResponse' }
+    GameServerError:
+      description: The game server could not be reached or returned an error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RconResponse' }
+    QueueError:
+      description: Queue error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    RconResult:
+      description: Command sent to the game server; `response` holds its output.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RconResponse' }
+    EventStream:
+      description: 'Server-Sent Events stream. `event: error` is sent if the query fails.'
+      content:
+        text/event-stream:
+          schema: { type: string, example: "event: matches\ndata: {\"id\":42}\n\n" }
+    MatchList:
+      description: Matches.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              matches: { type: array, items: { $ref: '#/components/schemas/Match' } }
+    TeamList:
+      description: Teams.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              teams: { type: array, items: { $ref: '#/components/schemas/Team' } }
+    SingleTeam:
+      description: The team.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              team: { $ref: '#/components/schemas/Team' }
+    ServerList:
+      description: Servers.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              servers: { type: array, items: { $ref: '#/components/schemas/Server' } }
+    VetoList:
+      description: Vetoes.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              vetoes: { type: array, items: { $ref: '#/components/schemas/Veto' } }
+    VetoSideList:
+      description: Side choices.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              vetoes: { type: array, items: { $ref: '#/components/schemas/VetoSide' } }
+    MapStatsList:
+      description: Map stats.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              mapstats: { type: array, items: { $ref: '#/components/schemas/MapStats' } }
+    PlayerStatsList:
+      description: Player stats rows.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              playerstats: { type: array, items: { $ref: '#/components/schemas/PlayerStats' } }
+    ExtraStatsList:
+      description: Kill events.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              extrastats: { type: array, items: { $ref: '#/components/schemas/PlayerStatsExtra' } }
+    SeasonList:
+      description: Seasons.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              seasons: { type: array, items: { $ref: '#/components/schemas/Season' } }
+    TeamLeaderboard:
+      description: Team standings.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              leaderboard: { type: array, items: { $ref: '#/components/schemas/TeamStanding' } }
+    PlayerLeaderboard:
+      description: Player standings.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              leaderboard: { type: array, items: { $ref: '#/components/schemas/LeaderboardPlayer' } }
+    MapList:
+      description: Maps.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              maplist: { type: array, items: { $ref: '#/components/schemas/Map' } }
+
+  schemas:
+    # ---- common
+    SimpleResponse:
+      type: object
+      properties:
+        message: { type: string }
+    CreatedResponse:
+      type: object
+      properties:
+        message: { type: string }
+        id: { type: integer, description: ID of the new row. }
+    ErrorResponse:
+      type: object
+      properties:
+        error: { type: string }
+    RconResponse:
+      type: object
+      properties:
+        message: { type: string }
+        response: { description: Raw output from the game server, or the error. }
+    Flag:
+      description: Boolean stored as 0/1.
+      oneOf:
+        - { type: integer, enum: [0, 1] }
+        - { type: boolean }
+    Game:
+      type: string
+      enum: [cs2, csgo]
+      default: cs2
+    CvarMap:
+      type: object
+      description: Map of cvar name to value.
+      additionalProperties: { type: string }
+      example: { mp_overtime_enable: '1', tv_delay: '90' }
+
+    # ---- auth / users
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password: { type: string, format: password }
+    RegisterRequest:
+      type: object
+      required: [username, password, steam_id]
+      properties:
+        username: { type: string }
+        password: { type: string, format: password }
+        steam_id: { type: string, description: SteamID64 to link. }
+    SessionUser:
+      type: object
+      properties:
+        id: { type: integer }
+        steam_id: { type: string }
+        name: { type: string }
+        admin: { $ref: '#/components/schemas/Flag' }
+        super_admin: { $ref: '#/components/schemas/Flag' }
+        small_image: { type: string, format: uri }
+        medium_image: { type: string, format: uri }
+        large_image: { type: string, format: uri }
+    User:
+      allOf:
+        - $ref: '#/components/schemas/SessionUser'
+        - type: object
+          properties:
+            api_key: { type: [string, 'null'], description: Only returned to the user themself or a super admin. }
+            challonge_api_key: { type: [string, 'null'], description: Only returned to the user themself or a super admin. }
+
+    # ---- teams
+    TeamMember:
+      type: object
+      properties:
+        name: { type: [string, 'null'], description: Preferred in-game name; Steam name is used when empty. }
+        captain: { $ref: '#/components/schemas/Flag' }
+        coach: { $ref: '#/components/schemas/Flag' }
+    TeamInput:
+      type: object
+      properties:
+        name: { type: string, example: Team Liquid Ice }
+        tag: { type: string, example: TLI }
+        flag: { type: string, description: Two-letter country code., example: US }
+        logo_file: { type: string, contentEncoding: base64, description: Base64 PNG or SVG; saved to `public/img/logos`. }
+        public_team: { $ref: '#/components/schemas/Flag' }
+        auth_name:
+          type: object
+          description: Roster keyed by Steam ID (any format).
+          additionalProperties: { $ref: '#/components/schemas/TeamMember' }
+          example: { '76561198000000000': { name: player1, captain: 1, coach: 0 } }
+    Team:
+      type: object
+      properties:
+        id: { type: integer }
+        user_id: { type: integer }
+        owner: { type: string, description: Owner's display name. }
+        name: { type: string }
+        tag: { type: string }
+        flag: { type: string }
+        logo: { type: [string, 'null'], description: Logo file name under `/static/img/logos`. }
+        public_team: { $ref: '#/components/schemas/Flag' }
+        auth_name:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/TeamMember' }
+
+    # ---- servers
+    ServerInput:
+      type: object
+      properties:
+        ip_string: { type: string, description: IP or hostname. }
+        port: { type: integer }
+        display_name: { type: string }
+        rcon_password: { type: string, format: password }
+        public_server: { $ref: '#/components/schemas/Flag' }
+        flag: { type: string }
+        gotv_port: { type: integer }
+    Server:
+      type: object
+      properties:
+        id: { type: integer }
+        user_id: { type: integer }
+        in_use: { $ref: '#/components/schemas/Flag' }
+        ip_string: { type: string }
+        port: { type: integer }
+        display_name: { type: string }
+        rcon_password: { type: string, description: Only returned to privileged callers. }
+        public_server: { $ref: '#/components/schemas/Flag' }
+        flag: { type: string }
+        gotv_port: { type: integer }
+        dathost_server_id: { type: [string, 'null'] }
+        is_managed: { type: boolean, description: Provisioned on demand through DatHost. }
+
+    # ---- matches
+    MatchInput:
+      type: object
+      properties:
+        server_id: { type: [integer, 'null'] }
+        team1_id: { type: integer }
+        team2_id: { type: integer }
+        season_id: { type: [integer, 'null'] }
+        start_time: { type: string, format: date-time }
+        max_maps: { type: integer, enum: [1, 2, 3, 5, 7] }
+        title: { type: string, default: 'Map {MAPNUMBER} of {MAXMAPS}' }
+        skip_veto: { $ref: '#/components/schemas/Flag' }
+        veto_first: { type: string, enum: [team1, team2] }
+        veto_mappool: { type: string, description: Space-separated map names., example: de_inferno de_mirage de_nuke }
+        side_type: { type: string, enum: [standard, always_knife, never_knife], default: standard }
+        map_sides: { type: [string, 'null'], description: 'Comma-separated per-map sides: team1_ct, team1_t, knife.' }
+        plugin_version: { type: string }
+        private_match: { $ref: '#/components/schemas/Flag' }
+        enforce_teams: { $ref: '#/components/schemas/Flag' }
+        is_pug: { type: boolean }
+        wingman: { type: boolean }
+        min_players_to_ready: { type: integer }
+        players_per_team: { type: integer }
+        min_spectators_to_ready: { type: integer }
+        spectator_auths:
+          type: object
+          description: 'Values are `<steamid>` or `<steamid>;<nickname>`.'
+          additionalProperties: { type: string }
+        match_cvars: { $ref: '#/components/schemas/CvarMap' }
+        ignore_server: { type: boolean, description: Do not contact the game server. }
+        use_dathost: { type: boolean, description: Provision a DatHost server (omit `server_id`). }
+        game: { $ref: '#/components/schemas/Game' }
+    Match:
+      type: object
+      properties:
+        id: { type: integer }
+        user_id: { type: integer }
+        server_id: { type: [integer, 'null'] }
+        team1_id: { type: integer }
+        team2_id: { type: integer }
+        winner: { type: [integer, 'null'] }
+        team1_score: { type: integer }
+        team2_score: { type: integer }
+        team1_string: { type: string }
+        team2_string: { type: string }
+        cancelled: { $ref: '#/components/schemas/Flag' }
+        forfeit: { $ref: '#/components/schemas/Flag' }
+        start_time: { type: [string, 'null'], format: date-time }
+        end_time: { type: [string, 'null'], format: date-time }
+        max_maps: { type: integer }
+        title: { type: string }
+        skip_veto: { $ref: '#/components/schemas/Flag' }
+        veto_first: { type: string }
+        veto_mappool: { type: string }
+        side_type: { type: string }
+        map_sides: { type: [string, 'null'] }
+        private_match: { $ref: '#/components/schemas/Flag' }
+        enforce_teams: { $ref: '#/components/schemas/Flag' }
+        min_player_ready: { type: integer }
+        players_per_team: { type: integer }
+        min_spectators_to_ready: { type: integer }
+        season_id: { type: [integer, 'null'] }
+        is_pug: { $ref: '#/components/schemas/Flag' }
+        wingman: { $ref: '#/components/schemas/Flag' }
+        game: { $ref: '#/components/schemas/Game' }
+        plugin_version: { type: string }
+        api_key: { type: string, description: Only returned to the owner or a super admin. }
+    MatchConfig:
+      type: object
+      description: Get5 match configuration (see Get5 docs, "Match Schema").
+      properties:
+        matchid: { type: string }
+        match_title: { type: string }
+        side_type: { type: string }
+        veto_first: { type: string }
+        skip_veto: { type: boolean }
+        num_maps: { type: integer }
+        players_per_team: { type: integer }
+        min_players_to_ready: { type: integer }
+        min_spectators_to_ready: { type: integer }
+        wingman: { type: boolean }
+        maplist: { type: array, items: { type: string } }
+        map_sides: { type: array, items: { type: string } }
+        team1: { $ref: '#/components/schemas/MatchConfigTeam' }
+        team2: { $ref: '#/components/schemas/MatchConfigTeam' }
+        spectators:
+          type: object
+          properties:
+            players: { type: object, additionalProperties: { type: string } }
+        cvars: { $ref: '#/components/schemas/CvarMap' }
+    MatchConfigTeam:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        tag: { type: string }
+        flag: { type: string }
+        logo: { type: string }
+        series_score: { type: integer }
+        matchtext: { type: string }
+        players:
+          type: object
+          description: SteamID64 → nickname.
+          additionalProperties: { type: string }
+        coaches:
+          type: object
+          additionalProperties: { type: string }
+    MatchPause:
+      type: object
+      properties:
+        id: { type: integer }
+        match_id: { type: integer }
+        pause_type: { type: [string, 'null'] }
+        team_paused: { type: [string, 'null'] }
+        paused: { type: boolean }
+    BombInfo:
+      type: object
+      properties:
+        id: { type: integer }
+        match_id: { type: integer }
+        map_id: { type: integer }
+        player_stats_id: { type: integer }
+        player_name: { type: string }
+        round_number: { type: integer }
+        round_time: { type: integer, description: Milliseconds into the round. }
+        site: { type: string, enum: [A, B] }
+        defused: { $ref: '#/components/schemas/Flag' }
+        bomb_time_remaining: { type: [integer, 'null'] }
+
+    # ---- vetoes
+    VetoInput:
+      type: object
+      required: [match_id, map_name, team_name, pick_or_ban]
+      properties:
+        match_id: { type: integer }
+        map_name: { type: string }
+        team_name: { type: string }
+        pick_or_ban: { type: string, enum: [pick, ban] }
+    Veto:
+      type: object
+      properties:
+        id: { type: integer }
+        match_id: { type: integer }
+        team_name: { type: string }
+        map: { type: string }
+        pick_or_veto: { type: string, enum: [pick, ban] }
+    VetoSideInput:
+      type: object
+      required: [match_id, map_name, team_name, side]
+      properties:
+        match_id: { type: integer }
+        map_name: { type: string }
+        team_name: { type: string }
+        side: { type: string, enum: [CT, T, knife] }
+    VetoSide:
+      type: object
+      properties:
+        id: { type: integer }
+        veto_id: { type: integer }
+        match_id: { type: integer }
+        team_name: { type: string }
+        map: { type: string }
+        side: { type: string }
+
+    # ---- stats
+    MapStats:
+      type: object
+      properties:
+        id: { type: integer }
+        match_id: { type: integer }
+        winner: { type: [integer, 'null'] }
+        map_number: { type: integer }
+        map_name: { type: string }
+        team1_score: { type: integer }
+        team2_score: { type: integer }
+        start_time: { type: string, format: date-time }
+        end_time: { type: [string, 'null'], format: date-time }
+        round_restored: { $ref: '#/components/schemas/Flag' }
+        demoFile: { type: [string, 'null'], description: Zip file name under `/demo`. }
+    PlayerStatCounters:
+      type: object
+      properties:
+        kills: { type: integer }
+        deaths: { type: integer }
+        assists: { type: integer }
+        flashbang_assists: { type: integer }
+        roundsplayed: { type: integer }
+        teamkills: { type: integer }
+        knife_kills: { type: integer }
+        suicides: { type: integer }
+        headshot_kills: { type: integer }
+        damage: { type: integer }
+        util_damage: { type: integer }
+        enemies_flashed: { type: integer }
+        friendlies_flashed: { type: integer }
+        bomb_plants: { type: integer }
+        bomb_defuses: { type: integer }
+        v1: { type: integer, description: 1v1 clutches won. }
+        v2: { type: integer }
+        v3: { type: integer }
+        v4: { type: integer }
+        v5: { type: integer }
+        k1: { type: integer, description: Rounds with exactly 1 kill. }
+        k2: { type: integer }
+        k3: { type: integer }
+        k4: { type: integer }
+        k5: { type: integer }
+        firstdeath_ct: { type: integer }
+        firstdeath_t: { type: integer }
+        firstkill_ct: { type: integer }
+        firstkill_t: { type: integer }
+        kast: { type: integer }
+        contribution_score: { type: integer }
+        mvp: { type: integer }
+    PlayerStats:
+      allOf:
+        - type: object
+          properties:
+            id: { type: integer }
+            match_id: { type: integer }
+            map_id: { type: integer }
+            team_id: { type: integer }
+            steam_id: { type: string }
+            name: { type: string }
+            team_name: { type: string }
+            rating: { type: number, description: HLTV 1.0 style rating, where computed. }
+        - $ref: '#/components/schemas/PlayerStatCounters'
+    PlayerStatsExtra:
+      type: object
+      properties:
+        id: { type: integer }
+        match_id: { type: integer }
+        map_id: { type: integer }
+        team_id: { type: integer }
+        player_steam_id: { type: string }
+        player_name: { type: string }
+        player_side: { type: string, enum: [CT, T] }
+        round_number: { type: integer }
+        round_time: { type: integer }
+        attacker_steam_id: { type: [string, 'null'] }
+        attacker_name: { type: [string, 'null'] }
+        attacker_side: { type: [string, 'null'] }
+        weapon: { type: string }
+        bomb: { type: boolean }
+        headshot: { type: boolean }
+        thru_smoke: { type: boolean }
+        attacker_blind: { type: boolean }
+        no_scope: { type: boolean }
+        suicide: { type: boolean }
+        friendly_fire: { type: boolean }
+        assister_steam_id: { type: [string, 'null'] }
+        assister_name: { type: [string, 'null'] }
+        assister_side: { type: [string, 'null'] }
+        assist_friendly_fire: { type: boolean }
+        flash_assist: { type: boolean }
+
+    # ---- seasons
+    SeasonInput:
+      type: object
+      properties:
+        name: { type: string }
+        start_date: { type: string, format: date-time }
+        end_date: { type: [string, 'null'], format: date-time }
+        season_cvar: { $ref: '#/components/schemas/CvarMap' }
+    Season:
+      type: object
+      properties:
+        id: { type: integer }
+        user_id: { type: integer }
+        name: { type: string }
+        start_date: { type: string, format: date-time }
+        end_date: { type: [string, 'null'], format: date-time }
+        is_challonge: { $ref: '#/components/schemas/Flag' }
+        challonge_url: { type: [string, 'null'] }
+        challonge_svg: { type: [string, 'null'] }
+
+    # ---- leaderboard
+    TeamStanding:
+      type: object
+      properties:
+        name: { type: string }
+        wins: { type: integer }
+        losses: { type: integer }
+        rounddiff: { type: integer }
+    LeaderboardPlayer:
+      type: object
+      properties:
+        steamId: { type: string }
+        name: { type: string }
+        kills: { type: integer }
+        deaths: { type: integer }
+        assists: { type: integer }
+        k1: { type: integer }
+        k2: { type: integer }
+        k3: { type: integer }
+        k4: { type: integer }
+        k5: { type: integer }
+        v1: { type: integer }
+        v2: { type: integer }
+        v3: { type: integer }
+        v4: { type: integer }
+        v5: { type: integer }
+        trp: { type: integer, description: Total rounds played. }
+        fba: { type: integer, description: Flashbang assists. }
+        total_damage: { type: integer }
+        hsk: { type: integer, description: Headshot kills. }
+        hsp: { type: number, description: Headshot percentage. }
+        average_rating: { type: number }
+        wins: { type: integer }
+        total_maps: { type: integer }
+        enemies_flashed: { type: integer }
+        friendlies_flashed: { type: integer }
+        util_damage: { type: integer }
+
+    # ---- maps
+    MapInput:
+      type: object
+      properties:
+        map_name: { type: string, example: de_ancient }
+        map_display_name: { type: string, example: Ancient }
+        enabled: { $ref: '#/components/schemas/Flag' }
+    Map:
+      type: object
+      properties:
+        id: { type: integer }
+        user_id: { type: integer }
+        map_name: { type: string }
+        map_display_name: { type: [string, 'null'] }
+        enabled: { $ref: '#/components/schemas/Flag' }
+        inserted_at: { type: string, format: date-time }
+
+    # ---- queue
+    QueueDescriptor:
+      type: object
+      properties:
+        name: { type: string, description: Queue slug. }
+        createdAt: { type: integer, format: int64, description: Epoch ms. }
+        expiresAt: { type: integer, format: int64, description: Epoch ms. }
+        ownerId: { type: string, description: Owner's Steam ID. }
+        maxSize: { type: integer }
+        isPrivate: { type: boolean }
+        currentPlayers: { type: integer }
+        game: { $ref: '#/components/schemas/Game' }
+    QueueItem:
+      type: object
+      properties:
+        steamId: { type: string }
+        timestamp: { type: integer, format: int64 }
+        hltvRating: { type: number }
+        nickname: { type: string }
+    QueueState:
+      type: object
+      properties:
+        slug: { type: string }
+        queue:
+          oneOf:
+            - $ref: '#/components/schemas/QueueDescriptor'
+            - type: 'null'
+          description: '`null` once the queue has expired or been deleted.'
+        users: { type: array, items: { $ref: '#/components/schemas/QueueItem' } }
+        match:
+          type: [object, 'null']
+          description: Set when the queue filled and a match was created.
+          properties:
+            id: { type: integer }
+            serverId: { type: [integer, 'null'] }
+
+    # ---- dathost
+    DathostConfigInput:
+      type: object
+      required: [email, password, preferred_location]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password }
+        steam_game_server_login_token: { type: string, description: GSLT used by provisioned servers. }
+        shutdown_delay_seconds: { type: integer, minimum: 0 }
+        preferred_location: { type: string, description: DatHost location ID, e.g. `amsterdam`. }
+    DathostConfigView:
+      type: object
+      properties:
+        email: { type: string }
+        password: { type: string, example: '********' }
+        steam_game_server_login_token: { type: string, example: '********' }
+        shutdown_delay_seconds: { type: integer }
+        preferred_location: { type: string }
+        configured: { type: boolean }
+
+    # ---- game server callbacks
+    LegacyKey:
+      type: object
+      properties:
+        key: { type: string, description: Match API key (alternative to the `key` header). }
+    Get5Event:
+      description: A Get5 event payload. The `event` field selects the shape.
+      oneOf:
+        - $ref: '#/components/schemas/Get5_OnMapPicked'
+        - $ref: '#/components/schemas/Get5_OnMapVetoed'
+        - $ref: '#/components/schemas/Get5_OnSidePicked'
+        - $ref: '#/components/schemas/Get5_OnBackupRestore'
+        - $ref: '#/components/schemas/Get5_OnMapResult'
+        - $ref: '#/components/schemas/Get5_OnSeriesResult'
+        - $ref: '#/components/schemas/Get5_OnGoingLive'
+        - $ref: '#/components/schemas/Get5_OnRoundStart'
+        - $ref: '#/components/schemas/Get5_OnRoundEnd'
+        - $ref: '#/components/schemas/Get5_OnPlayerDeath'
+        - $ref: '#/components/schemas/Get5_OnBombEvent'
+        - $ref: '#/components/schemas/Get5_OnMatchPausedUnpaused'
+      discriminator:
+        propertyName: event
+        mapping:
+          map_picked: '#/components/schemas/Get5_OnMapPicked'
+          map_vetoed: '#/components/schemas/Get5_OnMapVetoed'
+          side_picked: '#/components/schemas/Get5_OnSidePicked'
+          backup_loaded: '#/components/schemas/Get5_OnBackupRestore'
+          map_result: '#/components/schemas/Get5_OnMapResult'
+          series_end: '#/components/schemas/Get5_OnSeriesResult'
+          going_live: '#/components/schemas/Get5_OnGoingLive'
+          round_start: '#/components/schemas/Get5_OnRoundStart'
+          round_end: '#/components/schemas/Get5_OnRoundEnd'
+          player_death: '#/components/schemas/Get5_OnPlayerDeath'
+          bomb_planted: '#/components/schemas/Get5_OnBombEvent'
+          bomb_defused: '#/components/schemas/Get5_OnBombEvent'
+          game_paused: '#/components/schemas/Get5_OnMatchPausedUnpaused'
+          game_unpaused: '#/components/schemas/Get5_OnMatchPausedUnpaused'
+    Get5_EventBase:
+      type: object
+      required: [event]
+      properties:
+        event: { type: string }
+        matchid: { type: string }
+    Get5_MapEventBase:
+      allOf:
+        - $ref: '#/components/schemas/Get5_EventBase'
+        - type: object
+          properties:
+            map_number: { type: integer }
+    Get5_Stats:
+      type: object
+      properties:
+        kills: { type: integer }
+        deaths: { type: integer }
+        assists: { type: integer }
+        flash_assists: { type: integer }
+        team_kills: { type: integer }
+        suicides: { type: integer }
+        damage: { type: integer }
+        utility_damage: { type: integer }
+        enemies_flashed: { type: integer }
+        friendlies_flashed: { type: integer }
+        knife_kills: { type: integer }
+        headshot_kills: { type: integer }
+        rounds_played: { type: integer }
+        bomb_defuses: { type: integer }
+        bomb_plants: { type: integer }
+        1k: { type: integer }
+        2k: { type: integer }
+        3k: { type: integer }
+        4k: { type: integer }
+        5k: { type: integer }
+        1v1: { type: integer }
+        1v2: { type: integer }
+        1v3: { type: integer }
+        1v4: { type: integer }
+        1v5: { type: integer }
+        first_kills_t: { type: integer }
+        first_kills_ct: { type: integer }
+        first_deaths_t: { type: integer }
+        first_deaths_ct: { type: integer }
+        trade_kills: { type: integer }
+        kast: { type: integer }
+        score: { type: integer }
+        mvp: { type: integer }
+    Get5_Player:
+      type: object
+      required: [steamid, name]
+      properties:
+        steamid: { type: string }
+        name: { type: string }
+        user_id: { type: integer }
+        side: { type: string, enum: [ct, t, spec] }
+        is_bot: { type: boolean }
+        stats: { $ref: '#/components/schemas/Get5_Stats' }
+    Get5_Team:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        series_score: { type: integer }
+        score: { type: integer }
+        score_ct: { type: integer }
+        score_t: { type: integer }
+        side: { type: string }
+        starting_side: { type: string }
+        players: { type: array, items: { $ref: '#/components/schemas/Get5_Player' } }
+    Get5_Winner:
+      type: object
+      properties:
+        side: { type: string }
+        team: { type: string, enum: [team1, team2, none] }
+    Get5_OnMapPicked:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            team: { type: string }
+            map_name: { type: string }
+    Get5_OnMapVetoed:
+      allOf:
+        - $ref: '#/components/schemas/Get5_EventBase'
+        - type: object
+          properties:
+            team: { type: string }
+            map_name: { type: string }
+    Get5_OnSidePicked:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            team: { type: string }
+            map_name: { type: string }
+            side: { type: string }
+    Get5_OnBackupRestore:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            round_number: { type: integer }
+            filename: { type: string }
+    Get5_OnMapResult:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            team1: { $ref: '#/components/schemas/Get5_Team' }
+            team2: { $ref: '#/components/schemas/Get5_Team' }
+            winner: { $ref: '#/components/schemas/Get5_Winner' }
+    Get5_OnSeriesResult:
+      allOf:
+        - $ref: '#/components/schemas/Get5_EventBase'
+        - type: object
+          properties:
+            team1_series_score: { type: integer }
+            team2_series_score: { type: integer }
+            winner: { $ref: '#/components/schemas/Get5_Winner' }
+            time_until_restore: { type: integer }
+    Get5_OnGoingLive:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+    Get5_OnRoundStart:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            round_number: { type: integer }
+    Get5_OnRoundEnd:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            round_number: { type: integer }
+            round_time: { type: integer }
+            reason: { type: integer }
+            winner: { $ref: '#/components/schemas/Get5_Winner' }
+            team1: { $ref: '#/components/schemas/Get5_Team' }
+            team2: { $ref: '#/components/schemas/Get5_Team' }
+    Get5_OnPlayerDeath:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            round_number: { type: integer }
+            round_time: { type: integer }
+            player: { $ref: '#/components/schemas/Get5_Player' }
+            weapon:
+              type: object
+              properties:
+                name: { type: string }
+                id: { type: integer }
+            bomb: { type: boolean }
+            headshot: { type: boolean }
+            thru_smoke: { type: boolean }
+            penetrated: { type: boolean }
+            attacker_blind: { type: boolean }
+            no_scope: { type: boolean }
+            suicide: { type: boolean }
+            friendly_fire: { type: boolean }
+            attacker: { $ref: '#/components/schemas/Get5_Player' }
+            assist:
+              type: [object, 'null']
+              properties:
+                player: { $ref: '#/components/schemas/Get5_Player' }
+                friendly_fire: { type: boolean }
+                flash_assist: { type: boolean }
+    Get5_OnBombEvent:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            round_number: { type: integer }
+            round_time: { type: integer }
+            player: { $ref: '#/components/schemas/Get5_Player' }
+            site: { type: string }
+            bomb_time_remaining: { type: integer, description: Only on `bomb_defused`. }
+    Get5_OnMatchPausedUnpaused:
+      allOf:
+        - $ref: '#/components/schemas/Get5_MapEventBase'
+        - type: object
+          properties:
+            team: { type: string }
+            pause_type: { type: string }

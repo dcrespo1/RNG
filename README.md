@@ -1,0 +1,68 @@
+# PUGmonkey
+
+CS2 lobby and match-setup app for an allow-listed group of friends. Sign in with Steam,
+share a lobby code, set up teams and maps, and hand the match to
+[G5API](https://github.com/phlexplexico/G5API), which configures the server.
+
+Full spec and build rules: [`CLAUDE.md`](./CLAUDE.md).
+
+## Stack
+
+SvelteKit 3 (Svelte 5, adapter-node) · Tailwind 4 · PostgreSQL 17 + Drizzle · Vitest · Playwright ·
+Docker Compose · [Task](https://taskfile.dev)
+
+## Quick start (everything in Docker)
+
+```sh
+docker compose up --build        # app on http://localhost:3000, Postgres on :5432
+curl localhost:3000/healthz      # {"status":"ok","db":"ok"}
+```
+
+The container applies pending migrations on start.
+
+Mock G5API (generated from `g5api/openapi.yaml` by Prism, on http://localhost:4010):
+
+```sh
+docker compose --profile mock up
+```
+
+## Local development
+
+Requires Node 24+, Docker, and Task.
+
+```sh
+task setup        # npm ci + .env from .env.example
+task db:up        # Postgres only
+task db:migrate
+task dev          # http://localhost:5173
+```
+
+| Task               | What it does                                 |
+| ------------------ | -------------------------------------------- |
+| `task lint`        | Prettier check + ESLint                      |
+| `task check`       | svelte-check (TypeScript strict)             |
+| `task test`        | Vitest unit tests                            |
+| `task test:e2e`    | Playwright (builds + previews; needs the DB) |
+| `task db:generate` | New migration from schema changes            |
+| `task db:migrate`  | Apply migrations                             |
+| `task up`          | Full stack in Docker                         |
+
+First-time E2E setup: `npx playwright install --with-deps chromium`. On WSL/Linux without
+sudo for `--with-deps`, run `sudo npx playwright install-deps chromium` once.
+
+## Health
+
+`GET /healthz` returns `200 {"status":"ok","db":"ok"}`, or `503` with the error when Postgres
+is unreachable or slow (2 s timeout). The Docker healthcheck uses it.
+
+## Layout
+
+```
+g5api/openapi.yaml      G5API spec (source of truth for the client)
+drizzle/                committed SQL migrations
+scripts/migrate.js      runtime migrator used by the container
+src/env.ts              env var declarations (validated with zod at startup)
+src/lib/server/db/      Drizzle schema + client
+src/lib/server/health/  health check logic
+src/routes/healthz/     health endpoint
+```

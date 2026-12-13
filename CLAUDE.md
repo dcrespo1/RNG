@@ -1,0 +1,241 @@
+CS2 Lobby & Match Setup App — Project Spec
+Dec 13, 2026 · @Dylan
+Overview
+A small web app where an allow-listed group of friends signs in with Steam, opens a lobby, shares its code, sets up teams and maps, and hands the finished match to G5API so the CS2 server is configured automatically.
+Goals
+• Sign-in only through official Steam OpenID; access limited to an allow-list of SteamID64s.
+• Any allow-listed user can create a lobby with a short shareable code; others join by entering it.
+• The lobby admin (creator) controls match setup: team assignment, series length and map selection.
+• Team assignment: random shuffle, or captains' draft (admin picks 2 captains, captains alternate picks).
+• Series: BO1 or BO3. Maps: fixed by the admin, or a captain-run pick/ban veto modelled on current pro CS2.
+• The finished configuration is created as a match in G5API, the source of truth for servers and match state.
+Non-goals (v1)
+• Public sign-up, matchmaking, ELO/ranking, or stats dashboards (G5API/G5V already covers stats).
+• Running or provisioning game servers. The app only selects a server G5API already knows about.
+• BO5, wingman, or custom team sizes beyond 5v5 (keep the model open to them, don't build UI for them).
+Roles and core flows
+There are four roles, and every one is derived from a SteamID64. Nobody has a password.
+Role
+Who
+Can
+Site admin
+SteamID64s flagged is_admin in the allow-list
+Manage the allow-list, the map pool, and the G5API servers that lobbies may use
+Member
+Any allow-listed SteamID64
+Sign in, create a lobby, join a lobby by code
+Lobby admin
+The member who created the lobby
+Configure the lobby, kick players, choose captains, start the veto, send the match to G5API
+Captain
+Two lobby members picked by the lobby admin
+Draft players in turn, and act for their team in the map veto
+Authentication
+
+1.  The user clicks "Sign in through Steam" and is redirected to Steam's OpenID 2.0 endpoint (https://steamcommunity.com/openid/login). Steam does not offer OAuth/OIDC for this; it is OpenID 2.0.
+2.  On return, the server verifies the assertion with Steam (openid.mode=check_authentication). It never trusts the query string alone.
+3.  The server extracts the SteamID64 from openid.claimed_id, then checks it against the allowed_users table. A SteamID64 that is not on the list gets a 403 "not on the list" page and no session.
+4.  On success, the server fetches the persona name and avatar from the Steam Web API (ISteamUser/GetPlayerSummaries), upserts the user, and sets an HTTP-only, Secure, SameSite=Lax session cookie backed by a sessions table.
+5.  Removing a SteamID64 from the allow-list revokes that user's sessions immediately.
+    Lobbies
+    • Creating a lobby generates a 6-character join code from an unambiguous alphabet (no 0/O/1/I), unique among open lobbies. The URL /lobby/<code> also works as a share link.
+    • Joining requires a signed-in member and an open lobby with a free slot. The default capacity is 10 (5v5).
+    • Everyone in the lobby sees live updates: joins and leaves, team changes, draft picks, and veto steps.
+    • Only the lobby admin can change settings. Settings lock once the draft or veto starts; the lobby admin can reset back to setup.
+    • The lobby moves through these states: open → teams (draft running, or random teams done) → maps (veto running, or fixed maps set) → ready (configuration complete, can be reviewed) → launched (match created in G5API). cancelled can be reached from any state before launched.
+    Team assignment
+    • Random: shuffle the members server-side and split them into two teams of equal size. The lobby admin can re-roll until they lock it in.
+    • Captains' draft: the lobby admin picks 2 captains. A random coin flip decides who picks first. Picks alternate 1-2-1-2 by default (snake 1-2-2-1 as an option) until both teams are full. Each captain sees only valid choices, and the server rejects out-of-turn picks.
+    • Team names default to team_<captain persona> (or Team A / Team B for random). The lobby admin can rename them.
+    Series and maps
+    The lobby admin chooses BO1 or BO3, then picks a map selection mode:
+    • Fixed: the lobby admin picks 1 or 3 maps, in order, from the map pool.
+    • Veto: the two captains (or, in random mode, a member the lobby admin names for each team) alternate through the sequence below. A coin flip decides who is Team A, the role pro events give the higher seed. The map pool is the site admin's active list, 7 maps by default.
+    BO3 veto (7-map pool), the standard pro order:
+6.  Team A bans
+7.  Team B bans
+8.  Team A picks map 1; Team B chooses the starting side on it
+9.  Team B picks map 2; Team A chooses the starting side on it
+10. Team A bans
+11. Team B bans
+12. The remaining map is the decider; the starting side is set by knife round
+    BO1 veto (7-map pool), the current Major order: Team A bans 2, Team B bans 3, Team A bans 1, and the last map is played. The starting side is set by knife round.
+    The veto engine is driven by data: a sequence of {team, action: ban|pick|side} steps per format, so BO5 or other orders can be added later without changing code. Each step has an optional timer (default off). When a timer expires, the server makes a random valid choice.
+    Launch
+    In ready, the lobby admin sees a summary: teams with players, maps with sides, and the server, picked from the servers G5API reports as available. They press Launch. The app creates both teams and the match in G5API, stores the returned match ID, and shows the connect info and a link to the match in G5V/G5API.
+    Tech stack and architecture
+    The whole thing is one full-stack SvelteKit app with Postgres. That fills in the "?" with a server layer that doesn't need a separate backend service.
+    Layer
+    Choice
+    Why
+    UI
+    Svelte 5 + SvelteKit, Tailwind CSS (current stable)
+    Your choice; SvelteKit adds routing and server code in the same repo
+    Server
+    SvelteKit server routes and form actions, adapter-node
+    One deployable; secrets stay server-side
+    Database
+    PostgreSQL 16+, Drizzle ORM + drizzle-kit migrations
+    Typed schema, SQL-first, committed migrations
+    Realtime
+    Server-Sent Events, fanned out with Postgres LISTEN/NOTIFY
+    One-way updates are all lobbies need; no extra broker
+    Steam auth
+    Small hand-written OpenID 2.0 verifier + Steam Web API key
+    About 60 lines; avoids pulling in passport
+    G5API client
+    openapi-typescript + openapi-fetch from the repo's openapi.yaml
+    Types always match the spec
+    Validation / tests
+    zod, Vitest, Playwright
+
+Packaging
+Docker + docker compose, Taskfile
+Same as your other homelab projects
+Players only ever talk to the app. The app owns lobby state in Postgres and calls Steam and G5API from the server; G5API then configures the CS2 server.
+G5API integration
+The app talks to G5API server-to-server, as a single service account, through a typed client generated from the provided openapi.yaml. The browser never calls G5API directly and never sees its credentials.
+G5API is the backend that replaced get5-web for creating CS2 teams and matches and tracking their stats. It ships with no front end: you either use G5V or build your own, which is what this app is. Its README lists three ways to authenticate: Steam (via passport-steam), local logins, and API keys. Steam auth is on by default, and you must be authenticated before any call that changes data. A Swagger UI is served at /api-docs.
+Rules for Claude
+• The spec is already committed. Keep it at g5api/openapi.yaml, or update this path to wherever it lives. Generate types with openapi-typescript and call the API with openapi-fetch. Never hand-write request or response shapes. Regenerate the types whenever the spec changes.
+• All G5API calls go through one module, src/lib/server/g5api/. Nothing else imports the client.
+• Credentials come from env vars: G5API_URL, plus G5API_API_KEY (or service-account login details, depending on what the spec supports). Read openapi.yaml to confirm how auth is passed (header, cookie, or user_api field) before writing the client, and record the answer in this section.
+• Every G5API call made during launch is logged to g5api_calls (endpoint, status, duration, error body).
+Launch sequence (endpoint and field names must be confirmed against openapi.yaml)
+
+1.  List servers, filter to the available ones the site admin has enabled, and offer them on the launch screen.
+2.  Create or update the two teams, mapping each player's SteamID64 to their display name, and mark the captain.
+3.  Create the match with the server, both team IDs, the number of maps (1 or 3), and the in-game veto turned off. Pass the map list in the order the web veto produced, along with the side choices (or knife).
+4.  Store the returned G5API match ID on the lobby, set the lobby state to launched, and show the connect string and match link.
+5.  If any step fails, keep the lobby in ready and show the error. Retries must be safe: reuse teams already created instead of duplicating them.
+    Mock first. Milestones 1–6 run against a mock G5API: a small server generated from openapi.yaml (Prism, or MSW handlers), started by docker compose --profile mock. Only milestone 7 points the app at a real G5API.
+    Data model
+    The data model has nine Postgres tables. SteamID64s are stored as text, never as a JS number, because they exceed 2^53. Every table has created_at and updated_at.
+    Table
+    Key columns
+    Notes
+    allowed_users
+    steam_id PK, note, is_admin
+    The allow-list. Seeded from the ADMIN_STEAM_IDS env var on first boot.
+    users
+    steam_id PK, persona_name, avatar_url, last_login_at
+    Upserted on each sign-in from GetPlayerSummaries.
+    sessions
+    id PK (random 32 bytes, hashed), steam_id FK, expires_at
+    30-day sliding expiry.
+    maps
+    id, name (de_mirage), display_name, active, sort_order
+    The map pool, editable by site admins. Seeded with the current Active Duty maps.
+    lobbies
+    id, code unique-while-open, admin_steam_id, state, team_mode (random/draft), pick_order (alternate/snake), series (bo1/bo3), map_mode (fixed/veto), capacity, server_id, g5_match_id, version
+    version increments on every change. It powers optimistic concurrency and client resync.
+    lobby_members
+    lobby_id, steam_id, team (null/1/2), is_captain, pick_index, joined_at
+    PK is (lobby_id, steam_id).
+    lobby_teams
+    lobby_id, team (1/2), name, g5_team_id
+
+veto_steps
+lobby_id, idx, team, action (ban/pick/side/decider), map_id, side (ct/t/knife), actor_steam_id, at
+An append-only log. The current state is replayed from it.
+g5api_calls
+id, lobby_id, method, path, status, ms, error
+An audit log of launch calls.
+State changes to a lobby (join, pick, veto step, settings) run in a single transaction that checks version, then publishes an event after commit.
+Repo layout and conventions
+There is one SvelteKit repo with typed server code, tests for every rule that matters, and one docker compose up to run everything locally.
+.
+├── CLAUDE.md # this spec, trimmed to rules + current milestone
+├── Taskfile.yml # dev, test, lint, db:migrate, db:seed, g5:gen
+├── docker-compose.yml # app, postgres, g5api-mock (profile: mock)
+├── g5api/openapi.yaml # provided spec, source of truth
+├── drizzle/ # generated SQL migrations (committed)
+└── src/
+├── lib/
+│ ├── server/
+│ │ ├── auth/ # steam openid, sessions, allow-list guard
+│ │ ├── db/ # drizzle schema + client
+│ │ ├── lobby/ # lobby service, state machine, codes
+│ │ ├── draft/ # captain draft engine (pure)
+│ │ ├── veto/ # veto sequences + engine (pure)
+│ │ ├── events/ # pg LISTEN/NOTIFY → SSE fan-out
+│ │ └── g5api/ # generated types + client wrapper
+│ └── components/
+└── routes/
+├── auth/steam/ # /login redirect + /callback
+├── lobby/[code]/ # page, +server actions, /events SSE
+└── admin/ # allow-list, maps, servers
+Conventions
+• TypeScript strict mode. Validate every form action and endpoint input with zod.
+• draft/ and veto/ are pure functions with no DB access: (state, action) → newState | error. They are fully unit-tested, including every out-of-turn, duplicate, and banned-map case.
+• Authorization is checked on the server, in one place per action: member, lobby admin, captain-whose-turn-it-is. The UI hides controls, but the server enforces them.
+• Tests: Vitest for units and services (services run against a real Postgres through testcontainers or the compose DB), and Playwright for end-to-end. A test-only Steam stub, enabled only when NODE_ENV=test, lets E2E sign in as any seeded SteamID64.
+• Lint and format with ESLint and Prettier. CI runs lint, typecheck, unit, and e2e on every PR.
+• Each milestone ends with: tests green, docker compose up works from a clean checkout, and the README updated.
+Milestones
+The build runs as 8 milestones, done in order. Each one ships something you can click through, and it is finished only when every acceptance check passes. Claude should stop after each milestone for review.
+M0 — Skeleton
+Set up SvelteKit (TypeScript), Tailwind, and Drizzle against Postgres. Add docker compose, a Taskfile, CI, and a health route.
+[x] docker compose up from a clean clone serves / and /healthz returns 200 with the DB status
+[~] task db:migrate creates an empty schema; task test and task lint pass in CI (local green; CI unverified until pushed)
+M1 — Steam sign-in and allow-list
+Build the Steam OpenID login and callback, verification, the allowed_users check, sessions, and logout. Add an admin page that adds and removes SteamID64s.
+[ ] An allow-listed account signs in and sees its persona name and avatar; a non-listed account gets 403 and no cookie
+[ ] A forged callback (tampered claimed_id) is rejected, with a unit test covering it
+[ ] Removing a user from the allow-list ends their session on the next request
+[ ] E2E sign-in works through the test-only Steam stub
+M2 — Lobbies: create, join, leave
+Build the lobby service, join codes, the lobby page with its member list, and live updates over SSE.
+[ ] A member creates a lobby and gets a 6-character code and a share link
+[ ] A second browser joins by code and both see each other within 1 second, without reloading
+[ ] A full lobby, a cancelled lobby, or a bad code shows a clear error; a lobby admin can kick and cancel
+[ ] Two simultaneous joins for the last slot: exactly one succeeds (tested)
+M3 — Team assignment
+Build random teams with re-roll, captain selection, and a draft engine with alternate and snake orders.
+[ ] Random mode produces equal teams; re-roll changes them; lock moves the lobby to teams
+[ ] Draft: only the captain whose turn it is can pick, from unpicked players only; the order matches the chosen mode
+[ ] The draft engine has unit tests for every rejection path
+[ ] The lobby admin can reset to setup and rename teams
+M4 — Series and fixed maps
+Build the map pool admin page (seeded), the BO1/BO3 setting, and fixed map selection in order.
+[ ] A site admin can activate, deactivate, and reorder maps; only active maps are offered
+[ ] Fixed mode requires exactly 1 or 3 distinct maps, and the lobby moves to ready
+M5 — Map veto
+Build a veto engine driven by sequence data (BO1 and BO3 from section 2), the coin flip, side choices, and the live veto board UI.
+[ ] A BO3 veto produces 3 maps in order with sides, matching the documented sequence step by step
+[ ] A BO1 veto leaves exactly 1 map, and knife is recorded for the side
+[ ] Out-of-turn, banned-map, and repeated actions are rejected server-side (unit and E2E)
+[ ] Both captains and spectators see each step live; a page refresh restores the exact state from veto_steps
+M6 — Review and launch (against the mock)
+Build the generated G5API client, server selection, the launch sequence, and error handling, all against the mock G5API.
+[ ] task g5:gen regenerates types from openapi.yaml; the build fails if the types and the calls disagree
+[ ] Launch creates two teams and one match in the mock; the payload snapshot matches the lobby configuration
+[ ] A mock failure at any step leaves the lobby in ready, shows an error, and a retry creates no duplicates
+M7 — Real G5API and deployment
+Point the app at a real G5API. Build the server list from it, show the match link, and harden for production.
+[ ] A full run from sign-in to launch creates a match that a CS2 server with MatchZy/Get5 actually loads
+[ ] A production compose file sits behind a reverse proxy with TLS; secrets come only from env; the README covers setup
+Later (not v1): BO5, veto step timers, lobby chat, ready-check, match history pulled back from G5API, and reusing saved teams.
+Open questions
+Settle these before the milestone listed next to each. Claude should ask about them rather than guess.
+[x] Backend language (before M0). Decided 2026-12-13: full-stack SvelteKit. This spec assumes full-stack SvelteKit. The alternative is a Go API (chi + sqlc + pgx) with a SvelteKit static front end. Go is more code, but gives a single binary and keeps the veto/draft engines in Go.
+[ ] G5API auth mode (before M6). API key per user, or a service-account login? Confirm from openapi.yaml//api-docs how the key is sent.
+[ ] Teams in G5API (before M6). Create fresh teams per match, or keep persistent teams keyed by roster? Fresh is simpler; persistent keeps G5API stats per team.
+[ ] Game server plugin (before M7). MatchZy or Get5? It affects which match-config fields G5API accepts for sides and knife.
+[ ] Lobby size (before M2). Fixed at 10, or allow 2v2 to 5v5 and spectators beyond the player slots?
+[ ] Random-mode veto (before M5). Who acts for each team when there are no captains: the lobby admin for both, or a named player per team?
+[ ] Hosting (before M7). Homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam Web API key?
+
+Implementation notes (SvelteKit 3, learned in M0)
+• Env vars are declared in src/env.ts with defineEnvVars + zod and imported from $app/env/private. They are validated at build time too, so the Dockerfile passes a placeholder DATABASE_URL to npm run build (values are read at runtime, not inlined).
+• The lib alias is the package.json subpath import #lib/*, which does no extension or index resolution: import '#lib/server/db/index.js', not '#lib/server/db'.
+• Container start runs scripts/migrate.js (drizzle-orm migrator) before node build; drizzle-kit is dev-only.
+• The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).
+
+Local G5API instance (probed 2026-12-13, read-only)
+• G5V is served at https://localhost/ and G5API under https://localhost/api (Caddy, TLS from Caddy's local CA). So G5API_URL=https://localhost/api.
+• /api/api-docs/openapi.yaml is semantically identical to g5api/openapi.yaml (v2.3.1.1). g5api/ is in .prettierignore so the copy stays byte-identical.
+• Unauthenticated calls to protected endpoints return 302 to /auth/steam (without the /api prefix). The client must use redirect: 'manual' and treat a 302 as an auth failure, not follow it.
+• Auth for the service account: the user-api header "<user_id>:<api_key>" (securitySchemes.userApiKey), so the env vars are G5API_USER_ID + G5API_API_KEY. Not yet tested with a real key.
+• Map pool on the instance: inferno, ancient, mirage, nuke, anubis, dust2, vertigo (all enabled). No public servers registered yet.
+• From inside docker, "localhost" is the container itself: reaching this instance needs host.docker.internal (or the host network) plus NODE_EXTRA_CA_CERTS pointing at Caddy's root CA.

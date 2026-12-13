@@ -1,0 +1,60 @@
+version: '3'
+
+dotenv: ['.env']
+
+tasks:
+  setup:
+    desc: Install deps and create .env from the example
+    cmds:
+      - test -f .env || cp .env.example .env
+      - npm ci
+
+  db:up:
+    desc: Start only Postgres (for local dev against `task dev`)
+    cmds:
+      - docker compose up -d --wait db
+
+  dev:
+    desc: Run the dev server (needs `task db:up`)
+    cmds:
+      - npm run dev
+
+  up:
+    desc: Build and run the full stack in docker
+    cmds:
+      - docker compose up --build
+
+  check:
+    desc: Typecheck (svelte-check)
+    cmds:
+      - npm run check
+
+  lint:
+    desc: Prettier + ESLint
+    cmds:
+      - npm run lint
+
+  format:
+    desc: Format everything with Prettier
+    cmds:
+      - npm run format
+
+  test:
+    desc: Unit tests (Vitest)
+    cmds:
+      - npm test
+
+  test:e2e:
+    desc: End-to-end tests (Playwright; needs Postgres)
+    cmds:
+      - npm run test:e2e
+
+  db:generate:
+    desc: Generate a migration from schema changes
+    cmds:
+      - npm run db:generate -- {{.CLI_ARGS}}
+
+  db:migrate:
+    desc: Apply migrations
+    cmds:
+      - npm run db:migrate
