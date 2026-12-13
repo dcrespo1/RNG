@@ -20,6 +20,12 @@ curl localhost:3000/healthz      # {"status":"ok","db":"ok"}
 
 The container applies pending migrations on start.
 
+### Signing in
+
+Sign-in is Steam OpenID only and invite-only. Put your SteamID64 in `ADMIN_STEAM_IDS` (in `.env`)
+before the first boot: while the allow-list is empty, those IDs are seeded as site admins. Then add
+friends at **/admin/allowlist**. Set `STEAM_API_KEY` to show persona names and avatars.
+
 Mock G5API (generated from `g5api/openapi.yaml` by Prism, on http://localhost:4010):
 
 ```sh
@@ -41,7 +47,7 @@ task dev          # http://localhost:5173
 | ------------------ | -------------------------------------------- |
 | `task lint`        | Prettier check + ESLint                      |
 | `task check`       | svelte-check (TypeScript strict)             |
-| `task test`        | Vitest unit tests                            |
+| `task test`        | Vitest unit + service tests (needs the DB)   |
 | `task test:e2e`    | Playwright (builds + previews; needs the DB) |
 | `task db:generate` | New migration from schema changes            |
 | `task db:migrate`  | Apply migrations                             |
@@ -63,6 +69,9 @@ drizzle/                committed SQL migrations
 scripts/migrate.js      runtime migrator used by the container
 src/env.ts              env var declarations (validated with zod at startup)
 src/lib/server/db/      Drizzle schema + client
+src/lib/server/auth/    Steam OpenID verifier, sessions, allow-list, guards
 src/lib/server/health/  health check logic
+e2e/                    Playwright specs (sign in via the test-only Steam stub)
+tests/support/          test database + E2E seed helpers
 src/routes/healthz/     health endpoint
 ```

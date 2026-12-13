@@ -24,6 +24,9 @@ export default defineConfig({
 					name: 'server',
 					environment: 'node',
 					include: ['src/**/*.{test,spec}.{js,ts}'],
+					globalSetup: ['./tests/support/vitest-global-setup.ts'],
+					// Service tests share one test database, so files run one at a time.
+					fileParallelism: false,
 					exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 				}
 			}

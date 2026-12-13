@@ -21,7 +21,9 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://pug:pug@db:5432/pugmonkey
-      ORIGIN: http://localhost:3000
+      ORIGIN: ${ORIGIN:-http://localhost:3000}
+      STEAM_API_KEY: ${STEAM_API_KEY:-}
+      ADMIN_STEAM_IDS: ${ADMIN_STEAM_IDS:-}
     ports:
       - '3000:3000'
     depends_on:

@@ -37,8 +37,8 @@ export default defineConfig(
 		}
 	},
 	{
-		// Override or add rule settings here, such as:
-		// 'svelte/button-has-type': 'error'
-		rules: {}
+		// Test doubles are often async functions that return immediately.
+		files: ['**/*.spec.ts', '**/*.test.ts', '**/*.e2e.ts'],
+		rules: { '@typescript-eslint/require-await': 'off' }
 	}
 );

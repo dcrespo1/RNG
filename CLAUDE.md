@@ -180,10 +180,10 @@ Set up SvelteKit (TypeScript), Tailwind, and Drizzle against Postgres. Add docke
 [~] task db:migrate creates an empty schema; task test and task lint pass in CI (local green; CI unverified until pushed)
 M1 — Steam sign-in and allow-list
 Build the Steam OpenID login and callback, verification, the allowed_users check, sessions, and logout. Add an admin page that adds and removes SteamID64s.
-[ ] An allow-listed account signs in and sees its persona name and avatar; a non-listed account gets 403 and no cookie
-[ ] A forged callback (tampered claimed_id) is rejected, with a unit test covering it
-[ ] Removing a user from the allow-list ends their session on the next request
-[ ] E2E sign-in works through the test-only Steam stub
+[x] An allow-listed account signs in and sees its persona name and avatar; a non-listed account gets 403 and no cookie (stub E2E + real Steam sign-in verified 2026-12-13)
+[x] A forged callback (tampered claimed_id) is rejected, with a unit test covering it
+[x] Removing a user from the allow-list ends their session on the next request
+[x] E2E sign-in works through the test-only Steam stub
 M2 — Lobbies: create, join, leave
 Build the lobby service, join codes, the lobby page with its member list, and live updates over SSE.
 [ ] A member creates a lobby and gets a 6-character code and a share link
@@ -231,6 +231,13 @@ Implementation notes (SvelteKit 3, learned in M0)
 • The lib alias is the package.json subpath import #lib/*, which does no extension or index resolution: import '#lib/server/db/index.js', not '#lib/server/db'.
 • Container start runs scripts/migrate.js (drizzle-orm migrator) before node build; drizzle-kit is dev-only.
 • The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).
+• error() thrown in a +server.ts endpoint renders the bare fallback page, not +error.svelte. Routes that must show a styled error page (auth callback, test stub) are page routes with a +page.server.ts load.
+• Hook types (Handle, ServerInit) come from '@sveltejs/kit/hooks', not '@sveltejs/kit'.
+• redirect() to another origin throws unless allowed: redirect(303, url, { external: ['https://steamcommunity.com'] }).
+• ESLint enforces resolve() from '$app/paths' for internal hrefs.
+• Optional env vars must map '' to undefined: compose passes `VAR=` as an empty string.
+• Tests use a separate database (TEST_DATABASE_URL, name must end in _test), created and migrated on demand. DB-touching code takes a Db argument (src/lib/server/db/client.ts) so tests can pass the test DB; only routes/hooks import the app's db.
+• E2E: Playwright runs tests/support/prepare-e2e-db.ts (Node type stripping) before the preview server, then NODE_ENV=test only for preview. Never pkill -f a pattern that appears in your own shell command.
 
 Local G5API instance (probed 2026-12-13, read-only)
 • G5V is served at https://localhost/ and G5API under https://localhost/api (Caddy, TLS from Caddy's local CA). So G5API_URL=https://localhost/api.
