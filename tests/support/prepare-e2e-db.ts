@@ -10,7 +10,10 @@ try {
 	await truncateAll(sql);
 	await sql`insert into allowed_users (steam_id, is_admin, note) values
 		(${E2E.admin.steamId}, true, 'e2e admin'),
-		(${E2E.member.steamId}, false, 'e2e member')`;
+		(${E2E.member.steamId}, false, 'e2e member'),
+		(${E2E.carl.steamId}, false, 'e2e'),
+		(${E2E.dana.steamId}, false, 'e2e'),
+		(${E2E.erin.steamId}, false, 'e2e')`;
 } finally {
 	await sql.end();
 }

@@ -17,9 +17,22 @@ export function clearSessionCookie(cookies: Cookies) {
 	cookies.delete(SESSION_COOKIE, { path: '/' });
 }
 
-/** Guard for member-only routes and actions. Anonymous visitors go to the home page to sign in. */
-export function requireUser(locals: App.Locals): SessionUser {
-	if (!locals.user) redirect(303, '/');
+/** Only same-site paths, so `next` can't be used as an open redirect. */
+export function safeNext(next: string | null | undefined): string {
+	return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\')
+		? next
+		: '/';
+}
+
+/**
+ * Guard for member-only routes and actions. Anonymous visitors go to the home page to sign in,
+ * and come back to `url` afterwards.
+ */
+export function requireUser(locals: App.Locals, url?: URL): SessionUser {
+	if (!locals.user) {
+		const next = url ? `?next=${encodeURIComponent(url.pathname + url.search)}` : '';
+		redirect(303, `/${next}`);
+	}
 	return locals.user;
 }
 

@@ -186,10 +186,10 @@ Build the Steam OpenID login and callback, verification, the allowed_users check
 [x] E2E sign-in works through the test-only Steam stub
 M2 — Lobbies: create, join, leave
 Build the lobby service, join codes, the lobby page with its member list, and live updates over SSE.
-[ ] A member creates a lobby and gets a 6-character code and a share link
-[ ] A second browser joins by code and both see each other within 1 second, without reloading
-[ ] A full lobby, a cancelled lobby, or a bad code shows a clear error; a lobby admin can kick and cancel
-[ ] Two simultaneous joins for the last slot: exactly one succeeds (tested)
+[x] A member creates a lobby and gets a 6-character code and a share link
+[x] A second browser joins by code and both see each other within 1 second, without reloading
+[x] A full lobby, a cancelled lobby, or a bad code shows a clear error; a lobby admin can kick and cancel
+[x] Two simultaneous joins for the last slot: exactly one succeeds (tested)
 M3 — Team assignment
 Build random teams with re-roll, captain selection, and a draft engine with alternate and snake orders.
 [ ] Random mode produces equal teams; re-roll changes them; lock moves the lobby to teams
@@ -222,7 +222,7 @@ Settle these before the milestone listed next to each. Claude should ask about t
 [ ] G5API auth mode (before M6). API key per user, or a service-account login? Confirm from openapi.yaml//api-docs how the key is sent.
 [ ] Teams in G5API (before M6). Create fresh teams per match, or keep persistent teams keyed by roster? Fresh is simpler; persistent keeps G5API stats per team.
 [ ] Game server plugin (before M7). MatchZy or Get5? It affects which match-config fields G5API accepts for sides and knife.
-[ ] Lobby size (before M2). Fixed at 10, or allow 2v2 to 5v5 and spectators beyond the player slots?
+[x] Lobby size (before M2). Decided 2026-12-13: team size 2–5 per side (G5API players_per_team), set by the lobby admin, default 5. Spectator slots 0–10 beyond the player slots, default 2, sent as spectator_auths at launch. For 2v2 the lobby admin chooses Wingman on/off (G5API wingman flag; Wingman needs its own map pool, built in M4). This replaces lobbies.capacity with team_size + spectator_slots, and lobby_members gets role (player/spectator).
 [ ] Random-mode veto (before M5). Who acts for each team when there are no captains: the lobby admin for both, or a named player per team?
 [ ] Hosting (before M7). Homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam Web API key?
 
@@ -230,6 +230,14 @@ Implementation notes (SvelteKit 3, learned in M0)
 • Env vars are declared in src/env.ts with defineEnvVars + zod and imported from $app/env/private. They are validated at build time too, so the Dockerfile passes a placeholder DATABASE_URL to npm run build (values are read at runtime, not inlined).
 • The lib alias is the package.json subpath import #lib/*, which does no extension or index resolution: import '#lib/server/db/index.js', not '#lib/server/db'.
 • Container start runs scripts/migrate.js (drizzle-orm migrator) before node build; drizzle-kit is dev-only.
+Lobby rules chosen in M2 (spec was silent; change here if Dylan disagrees)
+• A user is in at most one active lobby (open/teams/maps/ready). Create/join lock the user row, then the lobby row (always that order).
+• Joining with no preference takes a player slot, else a spectator slot. Members can switch role while a slot is free. Joining is only possible in state open.
+• If the lobby admin leaves, admin passes to the longest-present member; the last member leaving cancels the lobby.
+• Kicked players may rejoin (no ban list). Site admins have no extra powers inside lobbies.
+• A share link opened while signed out goes to /?next=/lobby/CODE and returns there after Steam sign-in (next is same-site only).
+• Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
+
 • The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).
 • error() thrown in a +server.ts endpoint renders the bare fallback page, not +error.svelte. Routes that must show a styled error page (auth callback, test stub) are page routes with a +page.server.ts load.
 • Hook types (Handle, ServerInit) come from '@sveltejs/kit/hooks', not '@sveltejs/kit'.

@@ -4,5 +4,8 @@ export const E2E = {
 	member: { steamId: '76561198000000002', name: 'Member Bob' },
 	/** Not on the list initially; the revocation test adds and removes it through the UI. */
 	guest: { steamId: '76561198000000003', name: 'Guest Gus' },
-	stranger: { steamId: '76561198000000099', name: 'Stranger Sam' }
+	stranger: { steamId: '76561198000000099', name: 'Stranger Sam' },
+	carl: { steamId: '76561198000000011', name: 'Carl' },
+	dana: { steamId: '76561198000000012', name: 'Dana' },
+	erin: { steamId: '76561198000000013', name: 'Erin' }
 } as const;

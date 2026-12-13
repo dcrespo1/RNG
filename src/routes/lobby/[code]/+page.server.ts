@@ -1,0 +1,77 @@
+import { redirect } from '@sveltejs/kit';
+import { z } from 'zod';
+import { db } from '#lib/server/db/index.js';
+import { requireUser } from '#lib/server/auth/index.js';
+import { lobbyFail, lobbyFromParam } from '#lib/server/lobby/http.js';
+import {
+	cancelLobby,
+	joinLobby,
+	kickMember,
+	leaveLobby,
+	switchRole,
+	updateSettings,
+	type Result
+} from '#lib/server/lobby/service.js';
+import { steamId64 } from '#lib/server/steam-id.js';
+import { SPECTATOR_SLOTS, TEAM_SIZE } from '#lib/lobby/types.js';
+import type { Actions, PageServerLoad } from './$types';
+
+export const load: PageServerLoad = async ({ locals, params, url }) => {
+	const me = requireUser(locals, url);
+	const lobby = await lobbyFromParam(params.code);
+	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
+	if (params.code !== lobby.code) redirect(308, `/lobby/${lobby.code}`);
+	return { lobby, me: me.steamId };
+};
+
+const role = z.enum(['player', 'spectator']);
+const settings = z.object({
+	version: z.coerce.number().int(),
+	teamSize: z.coerce.number().int().min(TEAM_SIZE.min).max(TEAM_SIZE.max),
+	spectatorSlots: z.coerce.number().int().min(SPECTATOR_SLOTS.min).max(SPECTATOR_SLOTS.max)
+});
+
+const done = (res: Result) => (res.ok ? { ok: true } : lobbyFail(res.error));
+
+export const actions: Actions = {
+	join: async ({ locals, params, request, url }) => {
+		const me = requireUser(locals, url);
+		const lobby = await lobbyFromParam(params.code);
+		const preferred = role.safeParse((await request.formData()).get('role'));
+		return done(await joinLobby(db, lobby.id, me.steamId, preferred.data));
+	},
+	leave: async ({ locals, params, url }) => {
+		const me = requireUser(locals, url);
+		const lobby = await lobbyFromParam(params.code);
+		const res = await leaveLobby(db, lobby.id, me.steamId);
+		if (!res.ok) return lobbyFail(res.error);
+		redirect(303, '/');
+	},
+	role: async ({ locals, params, request, url }) => {
+		const me = requireUser(locals, url);
+		const lobby = await lobbyFromParam(params.code);
+		const parsed = role.safeParse((await request.formData()).get('role'));
+		if (!parsed.success) return lobbyFail('bad_settings');
+		return done(await switchRole(db, lobby.id, me.steamId, parsed.data));
+	},
+	kick: async ({ locals, params, request, url }) => {
+		const me = requireUser(locals, url);
+		const lobby = await lobbyFromParam(params.code);
+		const target = steamId64.safeParse((await request.formData()).get('steamId'));
+		if (!target.success) return lobbyFail('not_member');
+		return done(await kickMember(db, lobby.id, me.steamId, target.data));
+	},
+	cancel: async ({ locals, params, url }) => {
+		const me = requireUser(locals, url);
+		const lobby = await lobbyFromParam(params.code);
+		return done(await cancelLobby(db, lobby.id, me.steamId));
+	},
+	settings: async ({ locals, params, request, url }) => {
+		const me = requireUser(locals, url);
+		const lobby = await lobbyFromParam(params.code);
+		const parsed = settings.safeParse(Object.fromEntries(await request.formData()));
+		if (!parsed.success) return lobbyFail('bad_settings');
+		const { version, ...next } = parsed.data;
+		return done(await updateSettings(db, lobby.id, me.steamId, version, next));
+	}
+};

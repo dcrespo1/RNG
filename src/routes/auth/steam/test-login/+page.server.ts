@@ -5,7 +5,7 @@ import { error, redirect } from '@sveltejs/kit';
 import { NODE_ENV } from '$app/env/private';
 import { db } from '#lib/server/db/index.js';
 import { completeLogin } from '#lib/server/auth/login.js';
-import { setSessionCookie } from '#lib/server/auth/index.js';
+import { safeNext, setSessionCookie } from '#lib/server/auth/index.js';
 import { steamId64 } from '#lib/server/steam-id.js';
 import type { PageServerLoad } from './$types';
 
@@ -20,5 +20,5 @@ export const load: PageServerLoad = async ({ url, cookies }) => {
 	if (!session) error(403, { message: 'not on the list' });
 
 	setSessionCookie(cookies, session.token, session.expiresAt);
-	redirect(303, '/');
+	redirect(303, safeNext(url.searchParams.get('next')));
 };
