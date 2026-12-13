@@ -192,10 +192,10 @@ Build the lobby service, join codes, the lobby page with its member list, and li
 [x] Two simultaneous joins for the last slot: exactly one succeeds (tested)
 M3 — Team assignment
 Build random teams with re-roll, captain selection, and a draft engine with alternate and snake orders.
-[ ] Random mode produces equal teams; re-roll changes them; lock moves the lobby to teams
-[ ] Draft: only the captain whose turn it is can pick, from unpicked players only; the order matches the chosen mode
-[ ] The draft engine has unit tests for every rejection path
-[ ] The lobby admin can reset to setup and rename teams
+[x] Random mode produces equal teams; re-roll changes them; lock moves the lobby to teams
+[x] Draft: only the captain whose turn it is can pick, from unpicked players only; the order matches the chosen mode
+[x] The draft engine has unit tests for every rejection path
+[x] The lobby admin can reset to setup and rename teams
 M4 — Series and fixed maps
 Build the map pool admin page (seeded), the BO1/BO3 setting, and fixed map selection in order.
 [ ] A site admin can activate, deactivate, and reorder maps; only active maps are offered
@@ -236,6 +236,13 @@ Lobby rules chosen in M2 (spec was silent; change here if Dylan disagrees)
 • If the lobby admin leaves, admin passes to the longest-present member; the last member leaving cancels the lobby.
 • Kicked players may rejoin (no ban list). Site admins have no extra powers inside lobbies.
 • A share link opened while signed out goes to /?next=/lobby/CODE and returns there after Steam sign-in (next is same-site only).
+Team rules chosen in M3
+• Shuffling or starting a draft needs every player slot filled (players = 2 × team size). The hint tells the admin to lower the team size to start with fewer.
+• Random: shuffle/re-roll happen in setup (state open) and show live; a re-roll always yields a different partition; "Lock teams" moves to teams.
+• Draft: captains are marked in setup (max 2, players only). At start, captains in join order become team 1 and team 2 and a coin flip sets first_pick. The last remaining player is assigned automatically. Team names default to team_<persona> (Team A / Team B for random), max 32 chars.
+• A player leaving, being kicked or switching to spectator after teams formed clears the teams and returns the lobby to setup (open). Spectators coming and going change nothing.
+• Reset to setup clears teams, picks and coin flip but keeps the captain choices. All state changes are checked against lobby/state.ts.
+
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 
 • The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).

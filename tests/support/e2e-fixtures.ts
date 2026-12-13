@@ -7,5 +7,6 @@ export const E2E = {
 	stranger: { steamId: '76561198000000099', name: 'Stranger Sam' },
 	carl: { steamId: '76561198000000011', name: 'Carl' },
 	dana: { steamId: '76561198000000012', name: 'Dana' },
-	erin: { steamId: '76561198000000013', name: 'Erin' }
+	erin: { steamId: '76561198000000013', name: 'Erin' },
+	frank: { steamId: '76561198000000014', name: 'Frank' }
 } as const;

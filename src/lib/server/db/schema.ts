@@ -63,6 +63,8 @@ export const lobbyState = pgEnum('lobby_state', [
 	'cancelled'
 ]);
 export const lobbyRole = pgEnum('lobby_role', ['player', 'spectator']);
+export const teamMode = pgEnum('team_mode', ['random', 'draft']);
+export const pickOrder = pgEnum('pick_order', ['alternate', 'snake']);
 
 export const lobbies = pgTable(
 	'lobbies',
@@ -75,6 +77,10 @@ export const lobbies = pgTable(
 		state: lobbyState('state').notNull().default('open'),
 		teamSize: integer('team_size').notNull().default(5),
 		spectatorSlots: integer('spectator_slots').notNull().default(2),
+		teamMode: teamMode('team_mode').notNull().default('random'),
+		pickOrder: pickOrder('pick_order').notNull().default('alternate'),
+		/** Draft only: the team whose captain picks first (coin flip at draft start). */
+		firstPick: integer('first_pick'),
 		/** Increments on every change: optimistic concurrency and client resync. */
 		version: integer('version').notNull().default(1),
 		...timestamps
@@ -86,7 +92,8 @@ export const lobbies = pgTable(
 			.where(sql`${t.state} not in ('launched', 'cancelled')`),
 		index('lobbies_code_idx').on(t.code),
 		check('lobbies_team_size_check', sql`${t.teamSize} between 2 and 5`),
-		check('lobbies_spectator_slots_check', sql`${t.spectatorSlots} between 0 and 10`)
+		check('lobbies_spectator_slots_check', sql`${t.spectatorSlots} between 0 and 10`),
+		check('lobbies_first_pick_check', sql`${t.firstPick} in (1, 2)`)
 	]
 );
 
@@ -100,11 +107,35 @@ export const lobbyMembers = pgTable(
 			.notNull()
 			.references(() => users.steamId),
 		role: lobbyRole('role').notNull().default('player'),
+		/** 1 or 2 once teams are formed; null in setup. */
+		team: integer('team'),
+		isCaptain: boolean('is_captain').notNull().default(false),
+		/** Draft only: order in which this player was picked (captains have none). */
+		pickIndex: integer('pick_index'),
 		joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
 		...timestamps
 	},
 	(t) => [
 		primaryKey({ columns: [t.lobbyId, t.steamId] }),
-		index('lobby_members_steam_id_idx').on(t.steamId)
+		index('lobby_members_steam_id_idx').on(t.steamId),
+		check('lobby_members_team_check', sql`${t.team} in (1, 2)`)
+	]
+);
+
+/** Per-lobby team names (and later the G5API team id). Exists once teams are formed. */
+export const lobbyTeams = pgTable(
+	'lobby_teams',
+	{
+		lobbyId: uuid('lobby_id')
+			.notNull()
+			.references(() => lobbies.id, { onDelete: 'cascade' }),
+		team: integer('team').notNull(),
+		name: text('name').notNull(),
+		g5TeamId: integer('g5_team_id'),
+		...timestamps
+	},
+	(t) => [
+		primaryKey({ columns: [t.lobbyId, t.team] }),
+		check('lobby_teams_team_check', sql`${t.team} in (1, 2)`)
 	]
 );

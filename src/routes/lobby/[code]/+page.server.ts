@@ -5,15 +5,22 @@ import { requireUser } from '#lib/server/auth/index.js';
 import { lobbyFail, lobbyFromParam } from '#lib/server/lobby/http.js';
 import {
 	cancelLobby,
+	draftPick,
 	joinLobby,
 	kickMember,
 	leaveLobby,
+	lockTeams,
+	renameTeam,
+	resetToSetup,
+	setCaptain,
+	shuffleTeams,
+	startDraft,
 	switchRole,
 	updateSettings,
 	type Result
 } from '#lib/server/lobby/service.js';
 import { steamId64 } from '#lib/server/steam-id.js';
-import { SPECTATOR_SLOTS, TEAM_SIZE } from '#lib/lobby/types.js';
+import { SPECTATOR_SLOTS, TEAM_NAME_MAX, TEAM_SIZE } from '#lib/lobby/types.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params, url }) => {
@@ -28,8 +35,23 @@ const role = z.enum(['player', 'spectator']);
 const settings = z.object({
 	version: z.coerce.number().int(),
 	teamSize: z.coerce.number().int().min(TEAM_SIZE.min).max(TEAM_SIZE.max),
-	spectatorSlots: z.coerce.number().int().min(SPECTATOR_SLOTS.min).max(SPECTATOR_SLOTS.max)
+	spectatorSlots: z.coerce.number().int().min(SPECTATOR_SLOTS.min).max(SPECTATOR_SLOTS.max),
+	teamMode: z.enum(['random', 'draft']),
+	pickOrder: z.enum(['alternate', 'snake'])
 });
+const captain = z.object({ steamId: steamId64, on: z.enum(['true', 'false']) });
+const rename = z.object({
+	team: z.enum(['1', '2']).transform((t) => (t === '1' ? 1 : 2)),
+	name: z.string().trim().min(1).max(TEAM_NAME_MAX)
+});
+
+/** Every action: signed-in user + the lobby from the URL. Authorization is in the service. */
+async function context(locals: App.Locals, url: URL, code: string) {
+	const me = requireUser(locals, url);
+	const lobby = await lobbyFromParam(code);
+	return { me: me.steamId, lobbyId: lobby.id };
+}
+const form = async (request: Request) => Object.fromEntries(await request.formData());
 
 const done = (res: Result) => (res.ok ? { ok: true } : lobbyFail(res.error));
 
@@ -73,5 +95,39 @@ export const actions: Actions = {
 		if (!parsed.success) return lobbyFail('bad_settings');
 		const { version, ...next } = parsed.data;
 		return done(await updateSettings(db, lobby.id, me.steamId, version, next));
+	},
+	shuffle: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await shuffleTeams(db, lobbyId, me));
+	},
+	lock: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await lockTeams(db, lobbyId, me));
+	},
+	captain: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const parsed = captain.safeParse(await form(request));
+		if (!parsed.success) return lobbyFail('not_member');
+		return done(await setCaptain(db, lobbyId, me, parsed.data.steamId, parsed.data.on === 'true'));
+	},
+	startDraft: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await startDraft(db, lobbyId, me));
+	},
+	pick: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const target = steamId64.safeParse((await request.formData()).get('steamId'));
+		if (!target.success) return lobbyFail('not_in_pool');
+		return done(await draftPick(db, lobbyId, me, target.data));
+	},
+	reset: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await resetToSetup(db, lobbyId, me));
+	},
+	rename: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const parsed = rename.safeParse(await form(request));
+		if (!parsed.success) return lobbyFail('bad_name');
+		return done(await renameTeam(db, lobbyId, me, parsed.data.team, parsed.data.name));
 	}
 };

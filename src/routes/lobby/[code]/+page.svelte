@@ -3,7 +3,15 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Avatar from '#lib/components/Avatar.svelte';
-	import { SPECTATOR_SLOTS, TEAM_SIZE, type LobbySnapshot } from '#lib/lobby/types.js';
+	import PlayerRow from '#lib/components/lobby/PlayerRow.svelte';
+	import {
+		SPECTATOR_SLOTS,
+		TEAM_NAME_MAX,
+		TEAM_SIZE,
+		type LobbyMember,
+		type LobbySnapshot,
+		type TeamNo
+	} from '#lib/lobby/types.js';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -28,9 +36,26 @@
 	const players = $derived(lobby.members.filter((m) => m.role === 'player'));
 	const spectators = $derived(lobby.members.filter((m) => m.role === 'spectator'));
 	const playerSlots = $derived(lobby.teamSize * 2);
+	const full = $derived(players.length === playerSlots);
 	const playerFree = $derived(players.length < playerSlots);
 	const specFree = $derived(spectators.length < lobby.spectatorSlots);
 	const isOpen = $derived(lobby.state === 'open');
+	const isDraft = $derived(lobby.teamMode === 'draft');
+	const captains = $derived(players.filter((m) => m.isCaptain));
+
+	// Teams board: captain first, then picks in order, then the rest in join order.
+	const teamMembers = (t: TeamNo) =>
+		players
+			.filter((m) => m.team === t)
+			.sort(
+				(a, b) =>
+					Number(b.isCaptain) - Number(a.isCaptain) || (a.pickIndex ?? 99) - (b.pickIndex ?? 99)
+			);
+	const pool = $derived(players.filter((m) => m.team === null));
+	const onClock = $derived(lobby.draft?.onTheClock ?? null);
+	const myCaptainTeam = $derived(me?.isCaptain ? me.team : null);
+	const myTurn = $derived(onClock !== null && myCaptainTeam === onClock);
+	const captainOf = (t: TeamNo) => players.find((m) => m.isCaptain && m.team === t);
 
 	// Noticing a kick: we were in, and the latest state says we aren't.
 	let wasMember = $state(false);
@@ -48,7 +73,7 @@
 	}
 
 	const stateLabel: Record<LobbySnapshot['state'], string> = {
-		open: 'Open',
+		open: 'Setup',
 		teams: 'Teams',
 		maps: 'Maps',
 		ready: 'Ready',
@@ -61,7 +86,77 @@
 	<title>Lobby {lobby.code} · PUGmonkey</title>
 </svelte:head>
 
-<main class="mx-auto flex max-w-4xl flex-col gap-8 px-6 py-10">
+{#snippet kick(m: LobbyMember)}
+	{#if amAdmin && m.steamId !== data.me && lobby.state !== 'cancelled' && lobby.state !== 'launched'}
+		<form method="POST" action="?/kick" use:enhance>
+			<input type="hidden" name="steamId" value={m.steamId} />
+			<button class="text-sm text-red-400 hover:text-red-300" aria-label="Kick {m.personaName}">
+				Kick
+			</button>
+		</form>
+	{/if}
+{/snippet}
+
+{#snippet captainToggle(m: LobbyMember)}
+	{#if amAdmin && isOpen && isDraft && (m.isCaptain || captains.length < 2)}
+		<form method="POST" action="?/captain" use:enhance>
+			<input type="hidden" name="steamId" value={m.steamId} />
+			<input type="hidden" name="on" value={String(!m.isCaptain)} />
+			<button
+				class="text-sm text-sky-400 hover:text-sky-300"
+				aria-label="{m.isCaptain ? 'Remove captain' : 'Make captain'} {m.personaName}"
+			>
+				{m.isCaptain ? 'Remove captain' : 'Make captain'}
+			</button>
+		</form>
+	{/if}
+{/snippet}
+
+{#snippet teamColumn(t: TeamNo)}
+	{@const name = lobby.teams?.[t] ?? `Team ${t}`}
+	<div
+		class="grid content-start gap-2 rounded-xl p-3 {onClock === t
+			? 'bg-emerald-950/40 ring-1 ring-emerald-800'
+			: 'bg-neutral-900/40'}"
+		data-testid="team-{t}"
+	>
+		{#if amAdmin && lobby.state !== 'cancelled'}
+			{#key name}
+				<form method="POST" action="?/rename" use:enhance class="flex gap-2">
+					<input type="hidden" name="team" value={t} />
+					<label class="sr-only" for="team-name-{t}">Name of team {t}</label>
+					<input
+						id="team-name-{t}"
+						name="name"
+						value={name}
+						maxlength={TEAM_NAME_MAX}
+						required
+						class="min-w-0 flex-1 rounded-md border-transparent bg-transparent px-1 text-lg font-semibold hover:border-neutral-700 focus:border-neutral-600"
+					/>
+					<button class="text-sm text-neutral-400 hover:text-neutral-100">Rename</button>
+				</form>
+			{/key}
+		{:else}
+			<h3 class="px-1 text-lg font-semibold" data-testid="team-name-{t}">{name}</h3>
+		{/if}
+		<ul class="grid gap-2">
+			{#each teamMembers(t) as m (m.steamId)}
+				<PlayerRow member={m} isLobbyAdmin={m.steamId === lobby.adminSteamId}>
+					{#snippet actions()}{@render kick(m)}{/snippet}
+				</PlayerRow>
+			{/each}
+			{#each { length: Math.max(0, lobby.teamSize - teamMembers(t).length) }, i (i)}
+				<li
+					class="flex h-14 items-center rounded-lg border border-dashed border-neutral-800 px-3 text-neutral-600"
+				>
+					{isDraft ? 'To be picked' : 'Open slot'}
+				</li>
+			{/each}
+		</ul>
+	</div>
+{/snippet}
+
+<main class="mx-auto flex max-w-5xl flex-col gap-8 px-6 py-10">
 	<section class="flex flex-wrap items-end justify-between gap-4">
 		<div>
 			<p class="text-sm text-neutral-500">Lobby code</p>
@@ -137,6 +232,24 @@
 		</section>
 	{/if}
 
+	{#if lobby.draft}
+		<section
+			class="rounded-lg px-4 py-3 {myTurn
+				? 'bg-emerald-900 text-emerald-50'
+				: 'bg-neutral-900 text-neutral-300'}"
+			data-testid="draft-status"
+			aria-live="polite"
+		>
+			{#if onClock === null}
+				Draft complete.
+			{:else if myTurn}
+				<strong>Your pick!</strong> Choose a player for {lobby.teams?.[onClock]}.
+			{:else}
+				{captainOf(onClock)?.personaName ?? 'A captain'} is picking for {lobby.teams?.[onClock]}…
+			{/if}
+		</section>
+	{/if}
+
 	<section class="grid gap-3">
 		<h2 class="text-lg font-semibold">
 			Players <span class="text-neutral-500">{players.length}/{playerSlots}</span>
@@ -144,37 +257,58 @@
 				{lobby.teamSize}v{lobby.teamSize}
 			</span>
 		</h2>
-		<ul class="grid gap-2 sm:grid-cols-2" data-testid="players">
-			{#each { length: playerSlots }, i (i)}
-				{@const m = players[i]}
-				<li
-					class="flex h-14 items-center gap-3 rounded-lg px-3 {m
-						? 'bg-neutral-900'
-						: 'border border-dashed border-neutral-800 text-neutral-600'}"
-				>
-					{#if m}
-						<Avatar src={m.avatarUrl} name={m.personaName} size={32} />
-						<span class="truncate" data-testid="member">{m.personaName}</span>
-						{#if m.steamId === lobby.adminSteamId}
-							<span class="rounded bg-amber-900 px-1.5 text-xs text-amber-200">lobby admin</span>
-						{/if}
-						{#if amAdmin && m.steamId !== data.me && isOpen}
-							<form method="POST" action="?/kick" use:enhance class="ml-auto">
-								<input type="hidden" name="steamId" value={m.steamId} />
-								<button
-									class="text-sm text-red-400 hover:text-red-300"
-									aria-label="Kick {m.personaName}"
-								>
-									Kick
-								</button>
-							</form>
-						{/if}
-					{:else}
+
+		{#if lobby.teams}
+			<div class="grid gap-4 md:grid-cols-2">
+				{@render teamColumn(1)}
+				{@render teamColumn(2)}
+			</div>
+			{#if lobby.draft && pool.length}
+				<h3 class="mt-2 font-semibold text-neutral-400">Up for grabs</h3>
+				<ul class="grid gap-2 sm:grid-cols-2" data-testid="pool">
+					{#each pool as m (m.steamId)}
+						<PlayerRow
+							member={m}
+							isLobbyAdmin={m.steamId === lobby.adminSteamId}
+							highlight={myTurn}
+						>
+							{#snippet actions()}
+								{#if myTurn}
+									<form method="POST" action="?/pick" use:enhance>
+										<input type="hidden" name="steamId" value={m.steamId} />
+										<button
+											class="rounded-md bg-emerald-500 px-3 py-1 text-sm font-semibold text-emerald-950 hover:bg-emerald-400"
+											aria-label="Pick {m.personaName}"
+										>
+											Pick
+										</button>
+									</form>
+								{/if}
+								{@render kick(m)}
+							{/snippet}
+						</PlayerRow>
+					{/each}
+				</ul>
+			{/if}
+		{:else}
+			<ul class="grid gap-2 sm:grid-cols-2" data-testid="players">
+				{#each players as m (m.steamId)}
+					<PlayerRow member={m} isLobbyAdmin={m.steamId === lobby.adminSteamId}>
+						{#snippet actions()}
+							{@render captainToggle(m)}
+							{@render kick(m)}
+						{/snippet}
+					</PlayerRow>
+				{/each}
+				{#each { length: Math.max(0, playerSlots - players.length) }, i (i)}
+					<li
+						class="flex h-14 items-center rounded-lg border border-dashed border-neutral-800 px-3 text-neutral-600"
+					>
 						Open slot
-					{/if}
-				</li>
-			{/each}
-		</ul>
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	</section>
 
 	<section class="grid gap-3">
@@ -192,17 +326,7 @@
 						{#if m.steamId === lobby.adminSteamId}
 							<span class="rounded bg-amber-900 px-1.5 text-xs text-amber-200">lobby admin</span>
 						{/if}
-						{#if amAdmin && m.steamId !== data.me && isOpen}
-							<form method="POST" action="?/kick" use:enhance>
-								<input type="hidden" name="steamId" value={m.steamId} />
-								<button
-									class="text-sm text-red-400 hover:text-red-300"
-									aria-label="Kick {m.personaName}"
-								>
-									Kick
-								</button>
-							</form>
-						{/if}
+						{@render kick(m)}
 					</li>
 				{/each}
 			</ul>
@@ -212,8 +336,8 @@
 	{#if me && lobby.state !== 'cancelled'}
 		<section class="flex flex-wrap gap-3 border-t border-neutral-800 pt-6">
 			{#if isOpen}
-				{#if me.role === 'player'}
-					<form method="POST" action="?/role" use:enhance>
+				<form method="POST" action="?/role" use:enhance>
+					{#if me.role === 'player'}
 						<button
 							name="role"
 							value="spectator"
@@ -222,9 +346,7 @@
 						>
 							Switch to spectator
 						</button>
-					</form>
-				{:else}
-					<form method="POST" action="?/role" use:enhance>
+					{:else}
 						<button
 							name="role"
 							value="player"
@@ -233,8 +355,8 @@
 						>
 							Switch to player
 						</button>
-					</form>
-				{/if}
+					{/if}
+				</form>
 			{/if}
 			<form method="POST" action="?/leave" use:enhance>
 				<button class="rounded-md bg-neutral-800 px-4 py-2 text-sm hover:bg-neutral-700">
@@ -244,43 +366,118 @@
 		</section>
 	{/if}
 
-	{#if amAdmin && isOpen}
-		<section class="grid gap-4 rounded-lg border border-neutral-800 p-4">
-			<h2 class="font-semibold">Lobby settings</h2>
-			{#key lobby.version}
-				<form method="POST" action="?/settings" use:enhance class="flex flex-wrap items-end gap-4">
-					<input type="hidden" name="version" value={lobby.version} />
-					<label class="grid gap-1 text-sm">
-						Team size
-						<select
-							name="teamSize"
-							value={lobby.teamSize}
-							class="rounded-md border-neutral-700 bg-neutral-900"
-						>
-							{#each { length: TEAM_SIZE.max - TEAM_SIZE.min + 1 }, i (i)}
-								{@const n = TEAM_SIZE.min + i}
-								<option value={n}>{n}v{n}</option>
-							{/each}
-						</select>
-					</label>
-					<label class="grid gap-1 text-sm">
-						Spectator slots
-						<input
-							type="number"
-							name="spectatorSlots"
-							min={SPECTATOR_SLOTS.min}
-							max={SPECTATOR_SLOTS.max}
-							value={lobby.spectatorSlots}
-							class="w-24 rounded-md border-neutral-700 bg-neutral-900"
-						/>
-					</label>
-					<button
-						class="rounded-md bg-neutral-100 px-4 py-2 text-sm font-semibold text-neutral-900"
+	{#if amAdmin && lobby.state !== 'cancelled' && lobby.state !== 'launched'}
+		<section class="grid gap-5 rounded-lg border border-neutral-800 p-4">
+			<h2 class="font-semibold">Lobby admin</h2>
+
+			{#if isOpen}
+				{#key lobby.version}
+					<form
+						method="POST"
+						action="?/settings"
+						use:enhance
+						class="flex flex-wrap items-end gap-4"
 					>
-						Save
+						<input type="hidden" name="version" value={lobby.version} />
+						<label class="grid gap-1 text-sm">
+							Team size
+							<select
+								name="teamSize"
+								value={lobby.teamSize}
+								class="rounded-md border-neutral-700 bg-neutral-900"
+							>
+								{#each { length: TEAM_SIZE.max - TEAM_SIZE.min + 1 }, i (i)}
+									{@const n = TEAM_SIZE.min + i}
+									<option value={n}>{n}v{n}</option>
+								{/each}
+							</select>
+						</label>
+						<label class="grid gap-1 text-sm">
+							Spectator slots
+							<input
+								type="number"
+								name="spectatorSlots"
+								min={SPECTATOR_SLOTS.min}
+								max={SPECTATOR_SLOTS.max}
+								value={lobby.spectatorSlots}
+								class="w-24 rounded-md border-neutral-700 bg-neutral-900"
+							/>
+						</label>
+						<label class="grid gap-1 text-sm">
+							Teams
+							<select
+								name="teamMode"
+								value={lobby.teamMode}
+								class="rounded-md border-neutral-700 bg-neutral-900"
+							>
+								<option value="random">Random shuffle</option>
+								<option value="draft">Captains' draft</option>
+							</select>
+						</label>
+						<label class="grid gap-1 text-sm">
+							Pick order
+							<select
+								name="pickOrder"
+								value={lobby.pickOrder}
+								class="rounded-md border-neutral-700 bg-neutral-900"
+							>
+								<option value="alternate">Alternate (1-2-1-2)</option>
+								<option value="snake">Snake (1-2-2-1)</option>
+							</select>
+						</label>
+						<button
+							class="rounded-md bg-neutral-100 px-4 py-2 text-sm font-semibold text-neutral-900"
+						>
+							Save
+						</button>
+					</form>
+				{/key}
+
+				<div class="flex flex-wrap items-center gap-3">
+					{#if !full}
+						<p class="text-sm text-neutral-400" data-testid="setup-hint">
+							Waiting for players: {players.length}/{playerSlots}. Lower the team size to start with
+							fewer.
+						</p>
+					{:else if !isDraft}
+						<form method="POST" action="?/shuffle" use:enhance>
+							<button class="rounded-md bg-neutral-100 px-4 py-2 font-semibold text-neutral-900">
+								{lobby.teams ? 'Re-roll' : 'Shuffle teams'}
+							</button>
+						</form>
+						{#if lobby.teams}
+							<form method="POST" action="?/lock" use:enhance>
+								<button class="rounded-md bg-emerald-500 px-4 py-2 font-semibold text-emerald-950">
+									Lock teams
+								</button>
+							</form>
+						{/if}
+					{:else if captains.length < 2}
+						<p class="text-sm text-neutral-400" data-testid="setup-hint">
+							Choose two captains ({captains.length}/2) with "Make captain".
+						</p>
+					{:else}
+						<form method="POST" action="?/startDraft" use:enhance>
+							<button class="rounded-md bg-emerald-500 px-4 py-2 font-semibold text-emerald-950">
+								Start draft
+							</button>
+						</form>
+					{/if}
+				</div>
+			{:else}
+				<form
+					method="POST"
+					action="?/reset"
+					use:enhance={({ cancel }) => {
+						if (!confirm('Go back to setup? Teams will be cleared.')) cancel();
+					}}
+				>
+					<button class="rounded-md bg-neutral-800 px-4 py-2 text-sm hover:bg-neutral-700">
+						Reset to setup
 					</button>
 				</form>
-			{/key}
+			{/if}
+
 			<form
 				method="POST"
 				action="?/cancel"

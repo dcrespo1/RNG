@@ -13,7 +13,8 @@ try {
 		(${E2E.member.steamId}, false, 'e2e member'),
 		(${E2E.carl.steamId}, false, 'e2e'),
 		(${E2E.dana.steamId}, false, 'e2e'),
-		(${E2E.erin.steamId}, false, 'e2e')`;
+		(${E2E.erin.steamId}, false, 'e2e'),
+		(${E2E.frank.steamId}, false, 'e2e')`;
 } finally {
 	await sql.end();
 }

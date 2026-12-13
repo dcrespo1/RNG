@@ -72,6 +72,7 @@ src/lib/server/db/      Drizzle schema + client
 src/lib/server/auth/    Steam OpenID verifier, sessions, allow-list, guards
 src/lib/server/lobby/   lobby service (locking + versioning), pure rules, join codes
 src/lib/server/events/  Postgres LISTEN/NOTIFY → SSE fan-out
+src/lib/server/draft/   captain draft engine + random split (pure)
 src/lib/server/health/  health check logic
 e2e/                    Playwright specs (sign in via the test-only Steam stub)
 tests/support/          test database + E2E seed helpers

@@ -126,7 +126,7 @@ test('settings and role switches show up live, and only the lobby admin sees set
 	const code = await createLobby(admin);
 	const bob = await playerPage(browser, E2E.member);
 	await joinByCode(bob, code);
-	await expect(bob.getByRole('heading', { name: 'Lobby settings' })).toHaveCount(0);
+	await expect(bob.getByRole('heading', { name: 'Lobby admin' })).toHaveCount(0);
 
 	await admin.getByLabel('Team size').selectOption('3');
 	await admin.getByRole('button', { name: 'Save' }).click();

@@ -2,13 +2,19 @@
 // pure rules, bumps `version`, and queues a NOTIFY (Postgres delivers it only on commit).
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { lobbies, lobbyMembers, users } from '../db/schema';
+import { lobbies, lobbyMembers, lobbyTeams, users } from '../db/schema';
 import {
 	ACTIVE_STATES,
+	TEAM_NAME_MAX,
 	type LobbyRole,
 	type LobbySnapshot,
-	type LobbyState
+	type LobbyState,
+	type PickOrder,
+	type TeamMode,
+	type TeamNo
 } from '../../lobby/types';
+import { applyPick, checkStart, onTheClock, type DraftState } from '../draft/engine';
+import { coinFlip, cryptoRng, randomSplit, type Rng, type Split } from '../draft/random';
 import { generateCode } from './codes';
 import {
 	checkOpen,
@@ -18,31 +24,67 @@ import {
 	validateSettings,
 	type LobbyError
 } from './rules';
+import { canTransition } from './state';
 
 export const LOBBY_CHANNEL = 'lobby_events';
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 type Lobby = typeof lobbies.$inferSelect;
+type MemberRow = typeof lobbyMembers.$inferSelect;
 export type Result<T = object> = ({ ok: true } & T) | { ok: false; error: LobbyError };
 
 const err = (error: LobbyError) => ({ ok: false as const, error });
 const activeStates = ACTIVE_STATES as LobbyState[];
+const asTeam = (n: number | null): TeamNo | null => (n === 1 || n === 2 ? n : null);
+
+// ---------- draft state, rebuilt from rows
+
+function draftStateOf(lobby: Lobby, members: MemberRow[]): DraftState | null {
+	const firstPick = asTeam(lobby.firstPick);
+	const cap1 = members.find((m) => m.isCaptain && m.team === 1);
+	const cap2 = members.find((m) => m.isCaptain && m.team === 2);
+	if (lobby.teamMode !== 'draft' || !firstPick || !cap1 || !cap2) return null;
+	const players = members.filter((m) => m.role === 'player');
+	return {
+		teamSize: lobby.teamSize,
+		order: lobby.pickOrder,
+		firstPick,
+		captains: { 1: cap1.steamId, 2: cap2.steamId },
+		pool: players.filter((m) => !m.isCaptain).map((m) => m.steamId),
+		picks: players
+			.filter((m) => m.pickIndex !== null && asTeam(m.team))
+			.sort((a, b) => a.pickIndex! - b.pickIndex!)
+			.map((m) => ({ team: asTeam(m.team)!, steamId: m.steamId }))
+	};
+}
 
 // ---------- reads
 
-async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
-	const members = await db
-		.select({
-			steamId: lobbyMembers.steamId,
-			role: lobbyMembers.role,
-			joinedAt: lobbyMembers.joinedAt,
-			personaName: users.personaName,
-			avatarUrl: users.avatarUrl
-		})
+async function memberRows(db: Db | Tx, lobbyId: string) {
+	return db
+		.select()
 		.from(lobbyMembers)
-		.innerJoin(users, eq(users.steamId, lobbyMembers.steamId))
-		.where(eq(lobbyMembers.lobbyId, lobby.id))
+		.where(eq(lobbyMembers.lobbyId, lobbyId))
 		.orderBy(asc(lobbyMembers.joinedAt), asc(lobbyMembers.steamId));
+}
+
+async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
+	const [rows, profiles, teamRows] = await Promise.all([
+		memberRows(db, lobby.id),
+		db
+			.select({
+				steamId: users.steamId,
+				personaName: users.personaName,
+				avatarUrl: users.avatarUrl
+			})
+			.from(lobbyMembers)
+			.innerJoin(users, eq(users.steamId, lobbyMembers.steamId))
+			.where(eq(lobbyMembers.lobbyId, lobby.id)),
+		db.select().from(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id))
+	]);
+	const profile = new Map(profiles.map((p) => [p.steamId, p]));
+	const name = (t: TeamNo) => teamRows.find((r) => r.team === t)?.name;
+	const draft = lobby.state === 'teams' ? draftStateOf(lobby, rows) : null;
 	return {
 		id: lobby.id,
 		code: lobby.code,
@@ -51,7 +93,20 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 		adminSteamId: lobby.adminSteamId,
 		teamSize: lobby.teamSize,
 		spectatorSlots: lobby.spectatorSlots,
-		members: members.map((m) => ({ ...m, joinedAt: m.joinedAt.toISOString() }))
+		teamMode: lobby.teamMode,
+		pickOrder: lobby.pickOrder,
+		members: rows.map((m) => ({
+			steamId: m.steamId,
+			personaName: profile.get(m.steamId)?.personaName ?? m.steamId,
+			avatarUrl: profile.get(m.steamId)?.avatarUrl ?? null,
+			role: m.role,
+			joinedAt: m.joinedAt.toISOString(),
+			team: asTeam(m.team),
+			isCaptain: m.isCaptain,
+			pickIndex: m.pickIndex
+		})),
+		teams: name(1) && name(2) ? { 1: name(1)!, 2: name(2)! } : null,
+		draft: draft ? { onTheClock: onTheClock(draft), firstPick: draft.firstPick } : null
 	};
 }
 
@@ -85,59 +140,82 @@ export async function findActiveLobbyFor(db: Db | Tx, steamId: string) {
 	return row ?? null;
 }
 
-// ---------- writes
+// ---------- write plumbing
 
 /** Serializes one user's create/join calls, so the one-active-lobby rule can't be raced. */
 async function lockUser(tx: Tx, steamId: string) {
 	await tx.execute(sql`select 1 from users where steam_id = ${steamId} for update`);
 }
 
-async function touch(tx: Tx, lobbyId: string, patch: Partial<Lobby> = {}) {
+async function notify(tx: Tx, lobbyId: string, version: number) {
+	await tx.execute(
+		sql`select pg_notify(${LOBBY_CHANNEL}, ${JSON.stringify({ lobbyId, version })})`
+	);
+}
+
+async function touch(tx: Tx, lobby: Lobby, patch: Partial<Lobby> = {}) {
+	if (patch.state && !canTransition(lobby.state, patch.state)) {
+		throw new Error(`illegal lobby transition ${lobby.state} → ${patch.state}`);
+	}
 	const [row] = await tx
 		.update(lobbies)
 		.set({ ...patch, version: sql`${lobbies.version} + 1` })
-		.where(eq(lobbies.id, lobbyId))
+		.where(eq(lobbies.id, lobby.id))
 		.returning({ version: lobbies.version });
-	await tx.execute(
-		sql`select pg_notify(${LOBBY_CHANNEL}, ${JSON.stringify({ lobbyId, version: row.version })})`
-	);
+	await notify(tx, lobby.id, row.version);
 }
+
+type Mutation = { ok: true; patch?: Partial<Lobby> } | { ok: false; error: LobbyError };
 
 /**
  * Locks the lobby row for the rest of the transaction and runs `fn`. When `fn` succeeds, the
  * version is bumped and an event is queued; when it fails, nothing was written.
  */
-type Mutation = { ok: true; patch?: Partial<Lobby> } | { ok: false; error: LobbyError };
-
 async function mutate(
 	db: Db,
 	lobbyId: string,
-	fn: (tx: Tx, lobby: Lobby) => Promise<Mutation>
+	fn: (tx: Tx, lobby: Lobby, members: MemberRow[]) => Mutation | Promise<Mutation>
 ): Promise<Result> {
 	return db.transaction(async (tx) => {
 		const [lobby] = await tx.select().from(lobbies).where(eq(lobbies.id, lobbyId)).for('update');
 		if (!lobby) return err('not_found');
-		const res = await fn(tx, lobby);
+		const res = await fn(tx, lobby, await memberRows(tx, lobbyId));
 		if (!res.ok) return res;
-		await touch(tx, lobbyId, res.patch);
+		await touch(tx, lobby, res.patch);
 		return { ok: true as const };
 	});
 }
 
-const members = (tx: Tx, lobbyId: string) =>
-	tx
-		.select({
-			steamId: lobbyMembers.steamId,
-			role: lobbyMembers.role,
-			joinedAt: lobbyMembers.joinedAt
-		})
-		.from(lobbyMembers)
-		.where(eq(lobbyMembers.lobbyId, lobbyId));
+const memberWhere = (lobbyId: string, steamId: string) =>
+	and(eq(lobbyMembers.lobbyId, lobbyId), eq(lobbyMembers.steamId, steamId));
+
+/**
+ * Forgets formed teams (assignments, picks, names, coin flip). Captain choices survive, so a
+ * draft can be restarted quickly. Returns the lobby patch that goes with it.
+ */
+async function clearTeams(tx: Tx, lobby: Lobby): Promise<Partial<Lobby>> {
+	await tx
+		.update(lobbyMembers)
+		.set({ team: null, pickIndex: null })
+		.where(eq(lobbyMembers.lobbyId, lobby.id));
+	await tx.delete(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id));
+	return { firstPick: null, ...(lobby.state === 'open' ? {} : { state: 'open' as const }) };
+}
+
+const teamsFormed = (members: MemberRow[]) => members.some((m) => m.team !== null);
+
+async function setTeamNames(tx: Tx, lobbyId: string, names: Record<TeamNo, string>) {
+	for (const team of [1, 2] as const) {
+		await tx.insert(lobbyTeams).values({ lobbyId, team, name: names[team] }).onConflictDoNothing();
+	}
+}
 
 const isUniqueViolation = (e: unknown): boolean => {
 	const c = e as { code?: string; cause?: unknown };
 	return c?.code === '23505' || (!!c?.cause && isUniqueViolation(c.cause));
 };
+
+// ---------- membership
 
 export async function createLobby(
 	db: Db,
@@ -153,9 +231,7 @@ export async function createLobby(
 					.values({ code: generateCode(), adminSteamId: actor })
 					.returning();
 				await tx.insert(lobbyMembers).values({ lobbyId: lobby.id, steamId: actor, role: 'player' });
-				await tx.execute(
-					sql`select pg_notify(${LOBBY_CHANNEL}, ${JSON.stringify({ lobbyId: lobby.id, version: lobby.version })})`
-				);
+				await notify(tx, lobby.id, lobby.version);
 				return { ok: true as const, lobbyId: lobby.id, code: lobby.code };
 			});
 		} catch (e) {
@@ -177,7 +253,7 @@ export async function joinLobby(
 		const [lobby] = await tx.select().from(lobbies).where(eq(lobbies.id, lobbyId)).for('update');
 		if (!lobby) return err('not_found');
 
-		const current = await members(tx, lobbyId);
+		const current = await memberRows(tx, lobbyId);
 		const mine = current.find((m) => m.steamId === actor);
 		if (mine) return { ok: true as const, role: mine.role, alreadyMember: true };
 
@@ -189,29 +265,32 @@ export async function joinLobby(
 		if ('error' in decision) return err(decision.error);
 
 		await tx.insert(lobbyMembers).values({ lobbyId, steamId: actor, role: decision.role });
-		await touch(tx, lobbyId);
+		await touch(tx, lobby);
 		return { ok: true as const, role: decision.role };
 	});
 }
 
-export function leaveLobby(db: Db, lobbyId: string, actor: string): Promise<Result> {
-	return mutate(db, lobbyId, async (tx, lobby) => {
-		const current = await members(tx, lobbyId);
-		if (!current.some((m) => m.steamId === actor)) return err('not_member');
-		await tx
-			.delete(lobbyMembers)
-			.where(and(eq(lobbyMembers.lobbyId, lobbyId), eq(lobbyMembers.steamId, actor)));
+/** A player leaving after teams formed breaks them: back to setup. Spectators don't matter. */
+async function afterDeparture(tx: Tx, lobby: Lobby, departed: MemberRow) {
+	return departed.role === 'player' && teamsFormed([departed]) ? clearTeams(tx, lobby) : {};
+}
 
-		if (lobby.adminSteamId !== actor) return { ok: true };
-		const heir = nextAdmin(current, actor);
+export function leaveLobby(db: Db, lobbyId: string, actor: string): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		const mine = current.find((m) => m.steamId === actor);
+		if (!mine) return err('not_member');
+		await tx.delete(lobbyMembers).where(memberWhere(lobbyId, actor));
+
+		const heir = lobby.adminSteamId === actor ? nextAdmin(current, actor) : undefined;
 		// Last one out of a lobby still in play turns off the lights.
-		if (!heir) {
+		if (heir === null) {
 			return {
 				ok: true,
 				patch: activeStates.includes(lobby.state) ? { state: 'cancelled' } : {}
 			};
 		}
-		return { ok: true, patch: { adminSteamId: heir } };
+		const patch = activeStates.includes(lobby.state) ? await afterDeparture(tx, lobby, mine) : {};
+		return { ok: true, patch: heir ? { ...patch, adminSteamId: heir } : patch };
 	});
 }
 
@@ -221,41 +300,62 @@ export function kickMember(
 	actor: string,
 	target: string
 ): Promise<Result> {
-	return mutate(db, lobbyId, async (tx, lobby) => {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
 		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
 		if (target === actor) return err('cannot_kick_self');
 		if (!activeStates.includes(lobby.state)) return err('not_open');
-		const removed = await tx
-			.delete(lobbyMembers)
-			.where(and(eq(lobbyMembers.lobbyId, lobbyId), eq(lobbyMembers.steamId, target)))
-			.returning({ steamId: lobbyMembers.steamId });
-		return removed.length ? { ok: true } : err('not_member');
+		const victim = current.find((m) => m.steamId === target);
+		if (!victim) return err('not_member');
+		await tx.delete(lobbyMembers).where(memberWhere(lobbyId, target));
+		return { ok: true, patch: await afterDeparture(tx, lobby, victim) };
 	});
 }
 
 export function cancelLobby(db: Db, lobbyId: string, actor: string): Promise<Result> {
 	return mutate(db, lobbyId, (_tx, lobby) => {
-		if (lobby.adminSteamId !== actor) return Promise.resolve(err('not_lobby_admin'));
-		if (!activeStates.includes(lobby.state)) return Promise.resolve(err('not_open'));
-		return Promise.resolve({ ok: true, patch: { state: 'cancelled' } });
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (!activeStates.includes(lobby.state)) return err('not_open');
+		return { ok: true, patch: { state: 'cancelled' } };
 	});
 }
+
+export type LobbySettings = {
+	teamSize: number;
+	spectatorSlots: number;
+	/** Omitted: unchanged. */
+	teamMode?: TeamMode;
+	pickOrder?: PickOrder;
+};
 
 export function updateSettings(
 	db: Db,
 	lobbyId: string,
 	actor: string,
 	expectedVersion: number,
-	next: { teamSize: number; spectatorSlots: number }
+	settings: LobbySettings
 ): Promise<Result> {
-	return mutate(db, lobbyId, async (tx, lobby) => {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		const next = {
+			...settings,
+			teamMode: settings.teamMode ?? lobby.teamMode,
+			pickOrder: settings.pickOrder ?? lobby.pickOrder
+		};
 		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
 		const closed = checkOpen(lobby.state);
 		if (closed) return err(closed);
 		if (lobby.version !== expectedVersion) return err('stale');
-		const problem = validateSettings(next, countRoles(await members(tx, lobbyId)));
+		const problem = validateSettings(next, countRoles(current));
 		if (problem) return err(problem);
-		return { ok: true, patch: next };
+		// A shuffled preview no longer fits a different size or mode.
+		const changesTeams = next.teamSize !== lobby.teamSize || next.teamMode !== lobby.teamMode;
+		const cleared = changesTeams && teamsFormed(current) ? await clearTeams(tx, lobby) : {};
+		if (next.teamMode === 'random' && lobby.teamMode === 'draft') {
+			await tx
+				.update(lobbyMembers)
+				.set({ isCaptain: false })
+				.where(eq(lobbyMembers.lobbyId, lobbyId));
+		}
+		return { ok: true, patch: { ...cleared, ...next } };
 	});
 }
 
@@ -266,20 +366,201 @@ export function switchRole(
 	actor: string,
 	role: LobbyRole
 ): Promise<Result> {
-	return mutate(db, lobbyId, async (tx, lobby) => {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
 		const closed = checkOpen(lobby.state);
 		if (closed) return err(closed);
-		const current = await members(tx, lobbyId);
 		const mine = current.find((m) => m.steamId === actor);
 		if (!mine) return err('not_member');
 		if (mine.role === role) return { ok: true };
 		const others = countRoles(current.filter((m) => m.steamId !== actor));
 		const decision = decideJoinRole(lobby, others, role);
 		if ('error' in decision) return err(decision.error);
+		const cleared = teamsFormed(current) ? await clearTeams(tx, lobby) : {};
 		await tx
 			.update(lobbyMembers)
-			.set({ role })
-			.where(and(eq(lobbyMembers.lobbyId, lobbyId), eq(lobbyMembers.steamId, actor)));
+			.set({ role, isCaptain: false })
+			.where(memberWhere(lobbyId, actor));
+		return { ok: true, patch: cleared };
+	});
+}
+
+// ---------- team assignment
+
+function adminInSetup(lobby: Lobby, actor: string, mode: TeamMode): LobbyError | null {
+	if (lobby.adminSteamId !== actor) return 'not_lobby_admin';
+	const closed = checkOpen(lobby.state);
+	if (closed) return closed;
+	if (lobby.teamMode !== mode) return 'wrong_mode';
+	return null;
+}
+
+const playersOf = (members: MemberRow[]) => members.filter((m) => m.role === 'player');
+
+/** Random mode: shuffle (or re-roll into a different split). Stays in setup until locked. */
+export function shuffleTeams(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	rng: Rng = cryptoRng
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		const denied = adminInSetup(lobby, actor, 'random');
+		if (denied) return err(denied);
+		const players = playersOf(current);
+		if (players.length !== lobby.teamSize * 2) return err('not_full');
+
+		const previous: Split | undefined = teamsFormed(players)
+			? {
+					1: players.filter((m) => m.team === 1).map((m) => m.steamId),
+					2: players.filter((m) => m.team === 2).map((m) => m.steamId)
+				}
+			: undefined;
+		const split = randomSplit(
+			players.map((m) => m.steamId),
+			rng,
+			previous
+		);
+		for (const team of [1, 2] as const) {
+			await tx
+				.update(lobbyMembers)
+				.set({ team })
+				.where(and(eq(lobbyMembers.lobbyId, lobbyId), inArray(lobbyMembers.steamId, split[team])));
+		}
+		await setTeamNames(tx, lobbyId, { 1: 'Team A', 2: 'Team B' });
 		return { ok: true };
+	});
+}
+
+/** Random mode: accept the current split and move to the teams state. */
+export function lockTeams(db: Db, lobbyId: string, actor: string): Promise<Result> {
+	return mutate(db, lobbyId, (_tx, lobby, current) => {
+		const denied = adminInSetup(lobby, actor, 'random');
+		if (denied) return err(denied);
+		const players = playersOf(current);
+		if (players.length !== lobby.teamSize * 2) return err('not_full');
+		if (!players.every((m) => m.team !== null)) return err('teams_not_formed');
+		return { ok: true, patch: { state: 'teams' } };
+	});
+}
+
+/** Draft mode, setup: mark or unmark a captain (at most two). */
+export function setCaptain(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	target: string,
+	on: boolean
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		const denied = adminInSetup(lobby, actor, 'draft');
+		if (denied) return err(denied);
+		const member = current.find((m) => m.steamId === target);
+		if (!member) return err('not_member');
+		if (member.isCaptain === on) return { ok: true };
+		if (on && member.role !== 'player') return err('captain_not_player');
+		if (on && current.filter((m) => m.isCaptain).length >= 2) return err('too_many_captains');
+		await tx.update(lobbyMembers).set({ isCaptain: on }).where(memberWhere(lobbyId, target));
+		return { ok: true };
+	});
+}
+
+/** Draft mode: coin flip for first pick, captains take teams 1 and 2, lobby moves to teams. */
+export function startDraft(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	rng: Rng = cryptoRng
+): Promise<Result<{ firstPick?: TeamNo }>> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		const denied = adminInSetup(lobby, actor, 'draft');
+		if (denied) return err(denied);
+		const players = playersOf(current).map((m) => m.steamId);
+		const captains = current.filter((m) => m.isCaptain);
+		const problem = checkStart(
+			lobby.teamSize,
+			players,
+			captains.map((c) => c.steamId)
+		);
+		if (problem === 'wrong_player_count') return err('not_full');
+		if (problem) return err(problem);
+
+		// Captains in join order are team 1 and team 2; the coin decides who picks first.
+		for (const [i, c] of captains.entries()) {
+			await tx
+				.update(lobbyMembers)
+				.set({ team: i + 1, pickIndex: null })
+				.where(memberWhere(lobbyId, c.steamId));
+		}
+		const names = await tx
+			.select({ steamId: users.steamId, name: users.personaName })
+			.from(users)
+			.where(
+				inArray(
+					users.steamId,
+					captains.map((c) => c.steamId)
+				)
+			);
+		const nameOf = (id: string) => names.find((n) => n.steamId === id)?.name ?? id;
+		await setTeamNames(tx, lobbyId, {
+			1: teamName(nameOf(captains[0].steamId)),
+			2: teamName(nameOf(captains[1].steamId))
+		});
+		return { ok: true, patch: { state: 'teams', firstPick: coinFlip(rng) } };
+	});
+}
+
+/** team_<captain persona>, trimmed to the name limit. */
+export const teamName = (persona: string) => `team_${persona}`.slice(0, TEAM_NAME_MAX);
+
+/** Draft: the captain on the clock picks a player. The server is the only judge of whose turn. */
+export function draftPick(db: Db, lobbyId: string, actor: string, target: string): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		if (lobby.state !== 'teams' || lobby.teamMode !== 'draft') return err('not_in_draft');
+		const state = draftStateOf(lobby, current);
+		if (!state) return err('not_in_draft');
+		const res = applyPick(state, actor, target);
+		if ('error' in res) return err(res.error);
+		const fresh = res.state.picks.slice(state.picks.length);
+		for (const [i, p] of fresh.entries()) {
+			await tx
+				.update(lobbyMembers)
+				.set({ team: p.team, pickIndex: state.picks.length + i })
+				.where(memberWhere(lobbyId, p.steamId));
+		}
+		return { ok: true };
+	});
+}
+
+/** Lobby admin: back to setup from teams/maps/ready. Teams are forgotten, settings kept. */
+export function resetToSetup(db: Db, lobbyId: string, actor: string): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (lobby.state === 'open') {
+			if (!teamsFormed(current)) return err('already_in_setup');
+			return { ok: true, patch: await clearTeams(tx, lobby) };
+		}
+		if (!canTransition(lobby.state, 'open')) return err('bad_transition');
+		return { ok: true, patch: await clearTeams(tx, lobby) };
+	});
+}
+
+export function renameTeam(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	team: TeamNo,
+	name: string
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (!activeStates.includes(lobby.state)) return err('not_open');
+		const clean = name.trim();
+		if (!clean || clean.length > TEAM_NAME_MAX) return err('bad_name');
+		const updated = await tx
+			.update(lobbyTeams)
+			.set({ name: clean })
+			.where(and(eq(lobbyTeams.lobbyId, lobbyId), eq(lobbyTeams.team, team)))
+			.returning({ team: lobbyTeams.team });
+		return updated.length ? { ok: true } : err('teams_not_formed');
 	});
 }

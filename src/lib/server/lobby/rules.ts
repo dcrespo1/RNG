@@ -14,7 +14,23 @@ export type LobbyError =
 	| 'stale'
 	| 'too_many_players'
 	| 'too_many_spectators'
-	| 'bad_settings';
+	| 'bad_settings'
+	| 'wrong_mode'
+	| 'not_full'
+	| 'need_two_captains'
+	| 'too_many_captains'
+	| 'captain_not_player'
+	| 'same_captain'
+	| 'teams_not_formed'
+	| 'not_in_draft'
+	| 'draft_complete'
+	| 'not_captain'
+	| 'not_your_turn'
+	| 'not_in_pool'
+	| 'already_picked'
+	| 'already_in_setup'
+	| 'bad_name'
+	| 'bad_transition';
 
 export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_found: 'No lobby with that code.',
@@ -29,7 +45,23 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 	stale: 'The lobby changed while you were editing. Check the new settings and try again.',
 	too_many_players: 'More players are in the lobby than that team size allows.',
 	too_many_spectators: 'More spectators are in the lobby than that allows.',
-	bad_settings: 'Invalid settings.'
+	bad_settings: 'Invalid settings.',
+	wrong_mode: "That doesn't apply to this lobby's team mode.",
+	not_full: 'Every player slot must be filled first. Lower the team size or wait for players.',
+	need_two_captains: 'Pick exactly two captains first.',
+	too_many_captains: 'There are already two captains. Remove one first.',
+	captain_not_player: 'Captains must be players, not spectators.',
+	same_captain: 'The two captains must be different players.',
+	teams_not_formed: 'Shuffle the teams first.',
+	not_in_draft: 'No draft is running.',
+	draft_complete: 'The draft is already complete.',
+	not_captain: 'Only captains pick players.',
+	not_your_turn: "It's not your turn to pick.",
+	not_in_pool: "That player can't be picked.",
+	already_picked: 'That player was already picked.',
+	already_in_setup: 'The lobby is already in setup.',
+	bad_name: 'Team names must be 1–32 characters.',
+	bad_transition: "The lobby can't move to that state from here."
 };
 
 type Counts = { players: number; spectators: number };
