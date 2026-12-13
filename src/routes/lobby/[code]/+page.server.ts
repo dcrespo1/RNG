@@ -5,6 +5,9 @@ import { requireUser } from '#lib/server/auth/index.js';
 import { lobbyFail, lobbyFromParam } from '#lib/server/lobby/http.js';
 import {
 	cancelLobby,
+	changeMaps,
+	chooseFixedMaps,
+	continueToMaps,
 	draftPick,
 	joinLobby,
 	kickMember,
@@ -16,11 +19,13 @@ import {
 	shuffleTeams,
 	startDraft,
 	switchRole,
+	updateFormat,
 	updateSettings,
 	type Result
 } from '#lib/server/lobby/service.js';
 import { steamId64 } from '#lib/server/steam-id.js';
 import { SPECTATOR_SLOTS, TEAM_NAME_MAX, TEAM_SIZE } from '#lib/lobby/types.js';
+import { listMaps } from '#lib/server/maps/service.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params, url }) => {
@@ -28,7 +33,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const lobby = await lobbyFromParam(params.code);
 	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
 	if (params.code !== lobby.code) redirect(308, `/lobby/${lobby.code}`);
-	return { lobby, me: me.steamId };
+	return { lobby, me: me.steamId, mapPool: await listMaps(db) };
 };
 
 const role = z.enum(['player', 'spectator']);
@@ -43,6 +48,15 @@ const captain = z.object({ steamId: steamId64, on: z.enum(['true', 'false']) });
 const rename = z.object({
 	team: z.enum(['1', '2']).transform((t) => (t === '1' ? 1 : 2)),
 	name: z.string().trim().min(1).max(TEAM_NAME_MAX)
+});
+
+const format = z.object({
+	series: z.enum(['bo1', 'bo3']),
+	mapMode: z.enum(['fixed', 'veto']),
+	wingman: z
+		.literal('on')
+		.optional()
+		.transform((v) => v === 'on')
 });
 
 /** Every action: signed-in user + the lobby from the URL. Authorization is in the service. */
@@ -123,6 +137,29 @@ export const actions: Actions = {
 	reset: async ({ locals, params, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);
 		return done(await resetToSetup(db, lobbyId, me));
+	},
+	format: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const parsed = format.safeParse(await form(request));
+		if (!parsed.success) return lobbyFail('bad_settings');
+		return done(await updateFormat(db, lobbyId, me, parsed.data));
+	},
+	toMaps: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await continueToMaps(db, lobbyId, me));
+	},
+	fixedMaps: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const ids = z
+			.array(z.coerce.number().int().positive())
+			.max(5)
+			.safeParse((await request.formData()).getAll('map'));
+		if (!ids.success) return lobbyFail('wrong_map_count');
+		return done(await chooseFixedMaps(db, lobbyId, me, ids.data));
+	},
+	changeMaps: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await changeMaps(db, lobbyId, me));
 	},
 	rename: async ({ locals, params, request, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);

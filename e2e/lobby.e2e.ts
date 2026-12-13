@@ -68,7 +68,7 @@ test('a full lobby, a cancelled lobby and a bad code each show a clear error', a
 	// Shrink to 2v2 with no spectators: 4 places.
 	await admin.getByLabel('Team size').selectOption('2');
 	await admin.getByLabel('Spectator slots').fill('0');
-	await admin.getByRole('button', { name: 'Save' }).click();
+	await admin.getByRole('button', { name: 'Save settings' }).click();
 	await expect(admin.getByTestId('team-format')).toHaveText('2v2');
 
 	for (const who of [E2E.member, E2E.carl, E2E.dana])
@@ -129,7 +129,7 @@ test('settings and role switches show up live, and only the lobby admin sees set
 	await expect(bob.getByRole('heading', { name: 'Lobby admin' })).toHaveCount(0);
 
 	await admin.getByLabel('Team size').selectOption('3');
-	await admin.getByRole('button', { name: 'Save' }).click();
+	await admin.getByRole('button', { name: 'Save settings' }).click();
 	await expect(bob.getByTestId('team-format')).toHaveText('3v3', { timeout: 1000 });
 
 	await bob.getByRole('button', { name: 'Switch to spectator' }).click();

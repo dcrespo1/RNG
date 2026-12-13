@@ -30,7 +30,13 @@ export type LobbyError =
 	| 'already_picked'
 	| 'already_in_setup'
 	| 'bad_name'
-	| 'bad_transition';
+	| 'bad_transition'
+	| 'teams_incomplete'
+	| 'wrong_map_mode'
+	| 'wrong_map_count'
+	| 'duplicate_map'
+	| 'map_not_in_pool'
+	| 'wingman_needs_2v2';
 
 export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_found: 'No lobby with that code.',
@@ -61,7 +67,13 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 	already_picked: 'That player was already picked.',
 	already_in_setup: 'The lobby is already in setup.',
 	bad_name: 'Team names must be 1–32 characters.',
-	bad_transition: "The lobby can't move to that state from here."
+	bad_transition: "The lobby can't move to that state from here.",
+	teams_incomplete: 'Finish the teams first (lock them, or complete the draft).',
+	wrong_map_mode: "That doesn't apply to this lobby's map mode.",
+	wrong_map_count: 'Choose exactly 1 map for a BO1 or 3 maps for a BO3.',
+	duplicate_map: 'Each map can only be chosen once.',
+	map_not_in_pool: "That map isn't in the pool for this lobby.",
+	wingman_needs_2v2: 'Wingman is only for 2v2 lobbies.'
 };
 
 type Counts = { players: number; spectators: number };

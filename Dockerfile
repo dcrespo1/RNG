@@ -9,7 +9,7 @@ RUN DATABASE_URL=postgres://build:build@localhost:5432/build npm run build && np
 
 FROM node:24-alpine
 WORKDIR /app
-ENV NODE_ENV=production PORT=3000
+ENV NODE_ENV=production PORT=3000 BODY_SIZE_LIMIT=10M
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/build ./build

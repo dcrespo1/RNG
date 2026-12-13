@@ -10,6 +10,7 @@ describe('lobby state machine', () => {
 		['teams', 'open'],
 		['maps', 'open'],
 		['ready', 'open'],
+		['ready', 'maps'],
 		['open', 'cancelled'],
 		['ready', 'cancelled']
 	] as const)('%s → %s is allowed', (a, b) => expect(canTransition(a, b)).toBe(true));

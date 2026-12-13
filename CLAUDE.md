@@ -198,8 +198,8 @@ Build random teams with re-roll, captain selection, and a draft engine with alte
 [x] The lobby admin can reset to setup and rename teams
 M4 — Series and fixed maps
 Build the map pool admin page (seeded), the BO1/BO3 setting, and fixed map selection in order.
-[ ] A site admin can activate, deactivate, and reorder maps; only active maps are offered
-[ ] Fixed mode requires exactly 1 or 3 distinct maps, and the lobby moves to ready
+[x] A site admin can activate, deactivate, and reorder maps; only active maps are offered
+[x] Fixed mode requires exactly 1 or 3 distinct maps, and the lobby moves to ready
 M5 — Map veto
 Build a veto engine driven by sequence data (BO1 and BO3 from section 2), the coin flip, side choices, and the live veto board UI.
 [ ] A BO3 veto produces 3 maps in order with sides, matching the documented sequence step by step
@@ -242,6 +242,15 @@ Team rules chosen in M3
 • Draft: captains are marked in setup (max 2, players only). At start, captains in join order become team 1 and team 2 and a coin flip sets first_pick. The last remaining player is assigned automatically. Team names default to team_<persona> (Team A / Team B for random), max 32 chars.
 • A player leaving, being kicked or switching to spectator after teams formed clears the teams and returns the lobby to setup (open). Spectators coming and going change nothing.
 • Reset to setup clears teams, picks and coin flip but keeps the captain choices. All state changes are checked against lobby/state.ts.
+
+Map rules chosen in M4
+• Dylan asked for map names and screenshots in map selection, sourced from github.com/MurkyYT/cs2-map-icons (assets © Valve; credited in the footer and on /admin/maps). The server downloads each map's main loading-screen shot (<map>_png.png, else the first thumb) and its emblem once, resizes them with sharp to WebP (1280×720 / 128 px) and stores them in Postgres (maps.image, maps.icon). Pages never hotlink GitHub. Only URLs under raw.githubusercontent.com/MurkyYT/cs2-map-icons/ are fetched.
+• Import runs in the background at boot for maps missing images, when a site admin adds a map, and from the "Import missing" / "Re-import all" buttons. MAP_IMAGE_IMPORT=off disables it (E2E sets that; unit tests inject a fake fetch). A GitHub failure never blocks startup.
+• Site admins can still upload their own screenshot (PNG/JPEG/WebP ≤8 MB, magic bytes + decode check, also stored as resized WebP). maps.image_source = 'upload' | 'cs2-map-icons'; imports never overwrite an upload, and removing an upload lets the next import refill it.
+• Served at /map-images/<name>?v=<n> and /map-images/<name>/icon?v=<n> (immutable cache). Versions only grow; queries report 0 when there is no image. Maps without a screenshot get a generated gradient card. adapter-node needs BODY_SIZE_LIMIT (set to 10M in the Dockerfile).
+• maps.active = 5v5 pool, maps.wingman = Wingman pool. Seeded on first boot when empty: the 7 maps enabled on Dylan's G5API, plus a best-guess Wingman list (inferno, nuke, vertigo, overpass) that Dylan should verify.
+• Match format (series, map mode, Wingman) is editable in setup and teams, locked from maps on. Wingman only for 2v2; changing the team size away from 2 turns it off.
+• Teams → maps via "Continue to maps" (random locked, or draft complete). Fixed mode writes one veto_steps 'pick' per map with side 'knife'; the snapshot's maps come from pick/decider steps. ready → maps ("Change maps") keeps teams; reset clears teams and maps.
 
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 

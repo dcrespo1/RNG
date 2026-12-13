@@ -24,7 +24,12 @@ The container applies pending migrations on start.
 
 Sign-in is Steam OpenID only and invite-only. Put your SteamID64 in `ADMIN_STEAM_IDS` (in `.env`)
 before the first boot: while the allow-list is empty, those IDs are seeded as site admins. Then add
-friends at **/admin/allowlist**. Set `STEAM_API_KEY` to show persona names and avatars.
+friends at **/admin/allowlist**, and manage the map pool at **/admin/maps**.
+
+Map screenshots and emblems are imported automatically from
+[cs2-map-icons](https://github.com/MurkyYT/cs2-map-icons) (assets © Valve) and stored in Postgres,
+so pages never load them from GitHub. Set `MAP_IMAGE_IMPORT=off` for offline use; site admins can
+also upload their own screenshot per map. Set `STEAM_API_KEY` to show persona names and avatars.
 
 Mock G5API (generated from `g5api/openapi.yaml` by Prism, on http://localhost:4010):
 
@@ -73,6 +78,7 @@ src/lib/server/auth/    Steam OpenID verifier, sessions, allow-list, guards
 src/lib/server/lobby/   lobby service (locking + versioning), pure rules, join codes
 src/lib/server/events/  Postgres LISTEN/NOTIFY → SSE fan-out
 src/lib/server/draft/   captain draft engine + random split (pure)
+src/lib/server/maps/    map pool, screenshots, fixed-map rules
 src/lib/server/health/  health check logic
 e2e/                    Playwright specs (sign in via the test-only Steam stub)
 tests/support/          test database + E2E seed helpers

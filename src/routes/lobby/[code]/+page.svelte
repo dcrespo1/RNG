@@ -4,7 +4,9 @@
 	import { page } from '$app/state';
 	import Avatar from '#lib/components/Avatar.svelte';
 	import PlayerRow from '#lib/components/lobby/PlayerRow.svelte';
+	import MapCard from '#lib/components/MapCard.svelte';
 	import {
+		MAPS_IN_SERIES,
 		SPECTATOR_SLOTS,
 		TEAM_NAME_MAX,
 		TEAM_SIZE,
@@ -56,6 +58,31 @@
 	const myCaptainTeam = $derived(me?.isCaptain ? me.team : null);
 	const myTurn = $derived(onClock !== null && myCaptainTeam === onClock);
 	const captainOf = (t: TeamNo) => players.find((m) => m.isCaptain && m.team === t);
+
+	// Maps.
+	const offered = $derived(data.mapPool.filter((m) => (lobby.wingman ? m.wingman : m.active)));
+	const mapsNeeded = $derived(MAPS_IN_SERIES[lobby.series]);
+	const teamsDone = $derived(
+		lobby.state === 'teams' && (lobby.draft ? lobby.draft.onTheClock === null : true)
+	);
+	let picked = $state<number[]>([]);
+	const pickedValid = $derived(picked.filter((id) => offered.some((m) => m.id === id)));
+	function toggleMap(id: number) {
+		picked = pickedValid.includes(id)
+			? pickedValid.filter((x) => x !== id)
+			: pickedValid.length < mapsNeeded
+				? [...pickedValid, id]
+				: pickedValid;
+	}
+	const formatLabel = $derived(
+		[
+			lobby.series.toUpperCase(),
+			lobby.mapMode === 'fixed' ? 'Fixed maps' : 'Map veto',
+			lobby.wingman ? 'Wingman' : null
+		]
+			.filter(Boolean)
+			.join(' · ')
+	);
 
 	// Noticing a kick: we were in, and the latest state says we aren't.
 	let wasMember = $state(false);
@@ -256,6 +283,9 @@
 			<span class="ml-2 text-sm font-normal text-neutral-500" data-testid="team-format">
 				{lobby.teamSize}v{lobby.teamSize}
 			</span>
+			<span class="ml-2 text-sm font-normal text-neutral-500" data-testid="match-format">
+				{formatLabel}
+			</span>
 		</h2>
 
 		{#if lobby.teams}
@@ -310,6 +340,79 @@
 			</ul>
 		{/if}
 	</section>
+
+	{#if lobby.state === 'maps' && lobby.mapMode === 'fixed'}
+		<section class="grid gap-3" data-testid="map-picker">
+			<h2 class="text-lg font-semibold">
+				Maps
+				<span class="text-sm font-normal text-neutral-500">
+					{amAdmin
+						? `Choose ${mapsNeeded} in play order (${pickedValid.length}/${mapsNeeded})`
+						: 'The lobby admin is choosing the maps…'}
+				</span>
+			</h2>
+			<div class="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
+				{#each offered as m (m.id)}
+					{@const order = pickedValid.indexOf(m.id)}
+					{#if amAdmin}
+						<button
+							type="button"
+							onclick={() => toggleMap(m.id)}
+							aria-pressed={order >= 0}
+							aria-label="Choose {m.displayName}"
+							class="text-left focus-visible:outline-2 focus-visible:outline-emerald-400"
+						>
+							<MapCard
+								map={m}
+								selected={order >= 0}
+								badge={order >= 0 ? `Map ${order + 1}` : undefined}
+								dimmed={order < 0 && pickedValid.length === mapsNeeded}
+							/>
+						</button>
+					{:else}
+						<MapCard map={m} />
+					{/if}
+				{/each}
+			</div>
+			{#if offered.length === 0}
+				<p class="text-sm text-neutral-400">
+					The {lobby.wingman ? 'Wingman' : '5v5'} map pool is empty. A site admin can add maps under Maps.
+				</p>
+			{/if}
+			{#if amAdmin}
+				<form method="POST" action="?/fixedMaps" use:enhance>
+					{#each pickedValid as id (id)}
+						<input type="hidden" name="map" value={id} />
+					{/each}
+					<button
+						disabled={pickedValid.length !== mapsNeeded}
+						class="rounded-md bg-emerald-500 px-4 py-2 font-semibold text-emerald-950 disabled:opacity-40"
+					>
+						Confirm maps
+					</button>
+				</form>
+			{/if}
+		</section>
+	{/if}
+
+	{#if lobby.maps.length}
+		<section class="grid gap-3" data-testid="chosen-maps">
+			<h2 class="text-lg font-semibold">Maps</h2>
+			<ol class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				{#each lobby.maps as m, i (m.id)}
+					<li>
+						<MapCard map={m} badge={lobby.maps.length > 1 ? `Map ${i + 1}` : 'Map'}>
+							{#snippet footer()}
+								<span class="rounded bg-black/60 px-2 py-0.5 text-xs text-white/80">
+									{m.side === 'knife' ? 'Knife for sides' : m.side?.toUpperCase()}
+								</span>
+							{/snippet}
+						</MapCard>
+					</li>
+				{/each}
+			</ol>
+		</section>
+	{/if}
 
 	<section class="grid gap-3">
 		<h2 class="text-lg font-semibold">
@@ -428,7 +531,7 @@
 						<button
 							class="rounded-md bg-neutral-100 px-4 py-2 text-sm font-semibold text-neutral-900"
 						>
-							Save
+							Save settings
 						</button>
 					</form>
 				{/key}
@@ -464,7 +567,69 @@
 						</form>
 					{/if}
 				</div>
-			{:else}
+			{/if}
+
+			{#if lobby.state === 'open' || lobby.state === 'teams'}
+				{#key lobby.version}
+					<form method="POST" action="?/format" use:enhance class="flex flex-wrap items-end gap-4">
+						<label class="grid gap-1 text-sm">
+							Series
+							<select
+								name="series"
+								value={lobby.series}
+								class="rounded-md border-neutral-700 bg-neutral-900"
+							>
+								<option value="bo1">Best of 1</option>
+								<option value="bo3">Best of 3</option>
+							</select>
+						</label>
+						<label class="grid gap-1 text-sm">
+							Map selection
+							<select
+								name="mapMode"
+								value={lobby.mapMode}
+								class="rounded-md border-neutral-700 bg-neutral-900"
+							>
+								<option value="fixed">Lobby admin picks</option>
+								<option value="veto" disabled>Captain veto (coming in M5)</option>
+							</select>
+						</label>
+						{#if lobby.teamSize === 2}
+							<label class="flex items-center gap-2 pb-2 text-sm">
+								<input
+									type="checkbox"
+									name="wingman"
+									checked={lobby.wingman}
+									class="rounded border-neutral-700 bg-neutral-900"
+								/> Wingman mode
+							</label>
+						{/if}
+						<button
+							class="rounded-md bg-neutral-800 px-4 py-2 text-sm font-semibold hover:bg-neutral-700"
+						>
+							Save format
+						</button>
+					</form>
+				{/key}
+			{/if}
+
+			{#if teamsDone}
+				<form method="POST" action="?/toMaps" use:enhance>
+					<button class="rounded-md bg-emerald-500 px-4 py-2 font-semibold text-emerald-950">
+						Continue to maps
+					</button>
+				</form>
+			{/if}
+
+			{#if lobby.state === 'ready'}
+				<form method="POST" action="?/changeMaps" use:enhance>
+					<button class="rounded-md bg-neutral-800 px-4 py-2 text-sm hover:bg-neutral-700">
+						Change maps
+					</button>
+				</form>
+			{/if}
+
+			{#if !isOpen}
 				<form
 					method="POST"
 					action="?/reset"

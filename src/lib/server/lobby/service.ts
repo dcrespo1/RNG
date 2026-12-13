@@ -2,14 +2,16 @@
 // pure rules, bumps `version`, and queues a NOTIFY (Postgres delivers it only on commit).
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { lobbies, lobbyMembers, lobbyTeams, users } from '../db/schema';
+import { lobbies, lobbyMembers, lobbyTeams, maps, users, vetoSteps } from '../db/schema';
 import {
 	ACTIVE_STATES,
 	TEAM_NAME_MAX,
 	type LobbyRole,
 	type LobbySnapshot,
 	type LobbyState,
+	type MapMode,
 	type PickOrder,
+	type Series,
 	type TeamMode,
 	type TeamNo
 } from '../../lobby/types';
@@ -25,6 +27,8 @@ import {
 	type LobbyError
 } from './rules';
 import { canTransition } from './state';
+import { validateFixedMaps } from '../maps/rules';
+import { shownIconVersion, shownImageVersion } from '../maps/service';
 
 export const LOBBY_CHANNEL = 'lobby_events';
 
@@ -69,7 +73,7 @@ async function memberRows(db: Db | Tx, lobbyId: string) {
 }
 
 async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
-	const [rows, profiles, teamRows] = await Promise.all([
+	const [rows, profiles, teamRows, chosen] = await Promise.all([
 		memberRows(db, lobby.id),
 		db
 			.select({
@@ -80,7 +84,8 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 			.from(lobbyMembers)
 			.innerJoin(users, eq(users.steamId, lobbyMembers.steamId))
 			.where(eq(lobbyMembers.lobbyId, lobby.id)),
-		db.select().from(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id))
+		db.select().from(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id)),
+		chosenMaps(db, lobby.id)
 	]);
 	const profile = new Map(profiles.map((p) => [p.steamId, p]));
 	const name = (t: TeamNo) => teamRows.find((r) => r.team === t)?.name;
@@ -95,6 +100,10 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 		spectatorSlots: lobby.spectatorSlots,
 		teamMode: lobby.teamMode,
 		pickOrder: lobby.pickOrder,
+		series: lobby.series,
+		mapMode: lobby.mapMode,
+		wingman: lobby.wingman,
+		maps: chosen,
 		members: rows.map((m) => ({
 			steamId: m.steamId,
 			personaName: profile.get(m.steamId)?.personaName ?? m.steamId,
@@ -108,6 +117,23 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 		teams: name(1) && name(2) ? { 1: name(1)!, 2: name(2)! } : null,
 		draft: draft ? { onTheClock: onTheClock(draft), firstPick: draft.firstPick } : null
 	};
+}
+
+/** Maps to be played, in order: the pick/decider steps of the map log. */
+function chosenMaps(db: Db | Tx, lobbyId: string) {
+	return db
+		.select({
+			id: maps.id,
+			name: maps.name,
+			displayName: maps.displayName,
+			imageVersion: shownImageVersion,
+			iconVersion: shownIconVersion,
+			side: vetoSteps.side
+		})
+		.from(vetoSteps)
+		.innerJoin(maps, eq(maps.id, vetoSteps.mapId))
+		.where(and(eq(vetoSteps.lobbyId, lobbyId), inArray(vetoSteps.action, ['pick', 'decider'])))
+		.orderBy(asc(vetoSteps.idx));
 }
 
 /** The lobby a code points at: the active one if any, otherwise the most recent finished one. */
@@ -199,6 +225,7 @@ async function clearTeams(tx: Tx, lobby: Lobby): Promise<Partial<Lobby>> {
 		.set({ team: null, pickIndex: null })
 		.where(eq(lobbyMembers.lobbyId, lobby.id));
 	await tx.delete(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id));
+	await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobby.id));
 	return { firstPick: null, ...(lobby.state === 'open' ? {} : { state: 'open' as const }) };
 }
 
@@ -355,7 +382,8 @@ export function updateSettings(
 				.set({ isCaptain: false })
 				.where(eq(lobbyMembers.lobbyId, lobbyId));
 		}
-		return { ok: true, patch: { ...cleared, ...next } };
+		const wingman = next.teamSize === 2 ? lobby.wingman : false;
+		return { ok: true, patch: { ...cleared, ...next, wingman } };
 	});
 }
 
@@ -562,5 +590,90 @@ export function renameTeam(
 			.where(and(eq(lobbyTeams.lobbyId, lobbyId), eq(lobbyTeams.team, team)))
 			.returning({ team: lobbyTeams.team });
 		return updated.length ? { ok: true } : err('teams_not_formed');
+	});
+}
+
+// ---------- match format and maps
+
+const teamsComplete = (lobby: Lobby, members: MemberRow[]) => {
+	const players = playersOf(members);
+	if (players.length !== lobby.teamSize * 2 || players.some((m) => m.team === null)) return false;
+	const draft = draftStateOf(lobby, members);
+	return !draft || onTheClock(draft) === null;
+};
+
+/**
+ * Series, map mode and Wingman. Editable in setup and while teams are formed; locked once the
+ * lobby moves to maps (reset or "change maps" to edit again).
+ */
+export function updateFormat(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	next: { series: Series; mapMode: MapMode; wingman: boolean }
+): Promise<Result> {
+	return mutate(db, lobbyId, (_tx, lobby) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (lobby.state !== 'open' && lobby.state !== 'teams') return err('not_open');
+		if (next.wingman && lobby.teamSize !== 2) return err('wingman_needs_2v2');
+		return { ok: true, patch: next };
+	});
+}
+
+/** Teams are final: move on to map selection. */
+export function continueToMaps(db: Db, lobbyId: string, actor: string): Promise<Result> {
+	return mutate(db, lobbyId, (_tx, lobby, current) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (lobby.state !== 'teams') return err('teams_incomplete');
+		if (!teamsComplete(lobby, current)) return err('teams_incomplete');
+		return { ok: true, patch: { state: 'maps' } };
+	});
+}
+
+/** The ids of the maps a lobby may play: the Wingman pool or the active 5v5 pool. */
+export async function offeredMapIds(db: Db | Tx, wingman: boolean): Promise<number[]> {
+	const rows = await db
+		.select({ id: maps.id })
+		.from(maps)
+		.where(wingman ? eq(maps.wingman, true) : eq(maps.active, true));
+	return rows.map((r) => r.id);
+}
+
+/** Fixed mode: the lobby admin's maps, in play order. Sides are settled by knife round. */
+export function chooseFixedMaps(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	mapIds: number[]
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (lobby.state !== 'maps') return err('bad_transition');
+		if (lobby.mapMode !== 'fixed') return err('wrong_map_mode');
+		const problem = validateFixedMaps(lobby.series, await offeredMapIds(tx, lobby.wingman), mapIds);
+		if (problem) return err(problem);
+		await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobbyId));
+		await tx.insert(vetoSteps).values(
+			mapIds.map((mapId, idx) => ({
+				lobbyId,
+				idx,
+				team: null,
+				action: 'pick' as const,
+				mapId,
+				side: 'knife' as const,
+				actorSteamId: actor
+			}))
+		);
+		return { ok: true, patch: { state: 'ready' } };
+	});
+}
+
+/** From ready back to map selection, keeping the teams. */
+export function changeMaps(db: Db, lobbyId: string, actor: string): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (lobby.state !== 'ready') return err('bad_transition');
+		await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobbyId));
+		return { ok: true, patch: { state: 'maps' } };
 	});
 }

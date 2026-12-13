@@ -8,7 +8,8 @@ const transitions: Record<LobbyState, readonly LobbyState[]> = {
 	open: ['teams', 'cancelled'],
 	teams: ['open', 'maps', 'cancelled'],
 	maps: ['open', 'ready', 'cancelled'],
-	ready: ['open', 'launched', 'cancelled'],
+	// ready → maps: the lobby admin changes the chosen maps without redoing teams.
+	ready: ['open', 'maps', 'launched', 'cancelled'],
 	launched: [],
 	cancelled: []
 };

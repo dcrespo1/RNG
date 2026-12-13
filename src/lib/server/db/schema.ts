@@ -4,11 +4,13 @@ import { sql } from 'drizzle-orm';
 import {
 	boolean,
 	check,
+	customType,
 	index,
 	integer,
 	pgEnum,
 	pgTable,
 	primaryKey,
+	serial,
 	text,
 	timestamp,
 	uniqueIndex,
@@ -65,6 +67,37 @@ export const lobbyState = pgEnum('lobby_state', [
 export const lobbyRole = pgEnum('lobby_role', ['player', 'spectator']);
 export const teamMode = pgEnum('team_mode', ['random', 'draft']);
 export const pickOrder = pgEnum('pick_order', ['alternate', 'snake']);
+export const series = pgEnum('series', ['bo1', 'bo3']);
+export const mapMode = pgEnum('map_mode', ['fixed', 'veto']);
+export const vetoAction = pgEnum('veto_action', ['ban', 'pick', 'side', 'decider']);
+export const side = pgEnum('side', ['ct', 't', 'knife']);
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+/** The map pool, editable by site admins. `active` = 5v5 pool, `wingman` = 2v2 Wingman pool. */
+export const maps = pgTable(
+	'maps',
+	{
+		id: serial('id').primaryKey(),
+		name: text('name').notNull().unique(),
+		displayName: text('display_name').notNull(),
+		active: boolean('active').notNull().default(false),
+		wingman: boolean('wingman').notNull().default(false),
+		sortOrder: integer('sort_order').notNull().default(0),
+		/** Optional screenshot (WebP, resized): imported from cs2-map-icons or uploaded. */
+		image: bytea('image'),
+		imageType: text('image_type'),
+		/** Bumped on every image change; part of the image URL so browsers can cache forever. */
+		imageVersion: integer('image_version').notNull().default(0),
+		/** Where the screenshot came from: 'cs2-map-icons' (imported) or 'upload' (site admin). */
+		imageSource: text('image_source'),
+		/** Small map emblem, imported from cs2-map-icons. */
+		icon: bytea('icon'),
+		iconVersion: integer('icon_version').notNull().default(0),
+		...timestamps
+	},
+	(t) => [index('maps_sort_idx').on(t.sortOrder)]
+);
 
 export const lobbies = pgTable(
 	'lobbies',
@@ -79,6 +112,10 @@ export const lobbies = pgTable(
 		spectatorSlots: integer('spectator_slots').notNull().default(2),
 		teamMode: teamMode('team_mode').notNull().default('random'),
 		pickOrder: pickOrder('pick_order').notNull().default('alternate'),
+		series: series('series').notNull().default('bo1'),
+		mapMode: mapMode('map_mode').notNull().default('fixed'),
+		/** 2v2 only: play in Wingman mode with the Wingman map pool. */
+		wingman: boolean('wingman').notNull().default(false),
 		/** Draft only: the team whose captain picks first (coin flip at draft start). */
 		firstPick: integer('first_pick'),
 		/** Increments on every change: optimistic concurrency and client resync. */
@@ -137,5 +174,33 @@ export const lobbyTeams = pgTable(
 	(t) => [
 		primaryKey({ columns: [t.lobbyId, t.team] }),
 		check('lobby_teams_team_check', sql`${t.team} in (1, 2)`)
+	]
+);
+
+/**
+ * Map selection log, append-only. Fixed mode writes one `pick` per chosen map; the veto (M5) writes
+ * its bans/picks/sides here too. The final map list is replayed from it.
+ */
+export const vetoSteps = pgTable(
+	'veto_steps',
+	{
+		lobbyId: uuid('lobby_id')
+			.notNull()
+			.references(() => lobbies.id, { onDelete: 'cascade' }),
+		idx: integer('idx').notNull(),
+		/** The acting team, or null for lobby-admin choices (fixed mode). */
+		team: integer('team'),
+		action: vetoAction('action').notNull(),
+		mapId: integer('map_id')
+			.notNull()
+			.references(() => maps.id),
+		side: side('side'),
+		actorSteamId: text('actor_steam_id').references(() => users.steamId),
+		at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+		...timestamps
+	},
+	(t) => [
+		primaryKey({ columns: [t.lobbyId, t.idx] }),
+		check('veto_steps_team_check', sql`${t.team} in (1, 2)`)
 	]
 );

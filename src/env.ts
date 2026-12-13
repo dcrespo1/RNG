@@ -31,6 +31,14 @@ export const variables = defineEnvVars({
 			)
 			.pipe(z.array(steamId64))
 	},
+	MAP_IMAGE_IMPORT: {
+		description:
+			'"on" (default) imports map screenshots/emblems from github.com/MurkyYT/cs2-map-icons at boot and when maps are added; "off" for offline/tests.',
+		schema: z
+			.enum(['on', 'off', ''])
+			.optional()
+			.transform((v) => v !== 'off')
+	},
 	NODE_ENV: {
 		description: 'Runtime mode. "test" enables the test-only Steam sign-in stub.',
 		schema: z.string().optional()

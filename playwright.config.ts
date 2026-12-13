@@ -13,6 +13,6 @@ export default defineConfig({
 		command: `node tests/support/prepare-e2e-db.ts && npm run build && NODE_ENV=test npm run preview -- --port ${PORT} --strictPort`,
 		port: PORT,
 		reuseExistingServer: false,
-		env: { DATABASE_URL: TEST_DATABASE_URL, ADMIN_STEAM_IDS: '' }
+		env: { DATABASE_URL: TEST_DATABASE_URL, ADMIN_STEAM_IDS: '', MAP_IMAGE_IMPORT: 'off' }
 	}
 });

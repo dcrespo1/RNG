@@ -23,6 +23,9 @@
 				>
 					Allow-list
 				</a>
+				<a href={resolve('/admin/maps')} class="text-sm text-neutral-400 hover:text-neutral-100">
+					Maps
+				</a>
 			{/if}
 			<div class="ml-auto flex items-center gap-3" data-testid="current-user">
 				<Avatar src={data.user.avatarUrl} name={data.user.personaName} size={28} />
@@ -36,3 +39,15 @@
 </header>
 
 {@render children()}
+
+<footer class="mx-auto max-w-5xl px-6 py-10 text-xs text-neutral-600">
+	Map screenshots and emblems © Valve, via
+	<a
+		href="https://github.com/MurkyYT/cs2-map-icons"
+		class="underline"
+		rel="noreferrer"
+		target="_blank"
+	>
+		cs2-map-icons
+	</a>.
+</footer>
