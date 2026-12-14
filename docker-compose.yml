@@ -1,4 +1,4 @@
-name: pugmonkey
+name: rng
 
 services:
   db:
@@ -6,13 +6,13 @@ services:
     environment:
       POSTGRES_USER: pug
       POSTGRES_PASSWORD: pug
-      POSTGRES_DB: pugmonkey
+      POSTGRES_DB: rng
     ports:
       - '5432:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U pug -d pugmonkey']
+      test: ['CMD-SHELL', 'pg_isready -U pug -d rng']
       interval: 5s
       timeout: 3s
       retries: 10
@@ -20,7 +20,7 @@ services:
   app:
     build: .
     environment:
-      DATABASE_URL: postgres://pug:pug@db:5432/pugmonkey
+      DATABASE_URL: postgres://pug:pug@db:5432/rng
       ORIGIN: ${ORIGIN:-http://localhost:3000}
       STEAM_API_KEY: ${STEAM_API_KEY:-}
       ADMIN_STEAM_IDS: ${ADMIN_STEAM_IDS:-}

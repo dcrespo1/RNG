@@ -1,4 +1,4 @@
-# PUGmonkey
+# RNG
 
 CS2 lobby and match-setup app for an allow-listed group of friends. Sign in with Steam,
 share a lobby code, set up teams and maps, and hand the match to

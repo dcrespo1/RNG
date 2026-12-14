@@ -9,7 +9,7 @@
 </script>
 
 <svelte:head>
-	<title>Map pool · PUGmonkey</title>
+	<title>Map pool · RNG</title>
 </svelte:head>
 
 <main class="mx-auto flex max-w-5xl flex-col gap-8 px-6 py-10">

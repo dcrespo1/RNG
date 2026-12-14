@@ -121,7 +121,7 @@
 </script>
 
 <svelte:head>
-	<title>Lobby {lobby.code} · PUGmonkey</title>
+	<title>Lobby {lobby.code} · RNG</title>
 </svelte:head>
 
 {#snippet kick(m: LobbyMember)}

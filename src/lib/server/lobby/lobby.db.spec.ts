@@ -1,4 +1,4 @@
-// Lobby service against a real Postgres (pugmonkey_test).
+// Lobby service against a real Postgres (rng_test).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../db/client';
 import { users } from '../db/schema';

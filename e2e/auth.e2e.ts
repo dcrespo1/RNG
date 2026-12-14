@@ -18,7 +18,7 @@ test('an allow-listed member signs in, sees their name, and signs out', async ({
 
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await expect(page.getByRole('link', { name: 'Sign in through Steam' })).toBeVisible();
-	expect((await page.context().cookies()).find((c) => c.name === 'pm_session')).toBeUndefined();
+	expect((await page.context().cookies()).find((c) => c.name === 'rng_session')).toBeUndefined();
 });
 
 test('a SteamID64 not on the list gets 403 and no cookie', async ({ page }) => {

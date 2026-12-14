@@ -7,11 +7,11 @@
 </script>
 
 <svelte:head>
-	<title>PUGmonkey</title>
+	<title>RNG</title>
 </svelte:head>
 
 <main class="mx-auto flex max-w-xl flex-col gap-8 px-6 py-20">
-	<h1 class="text-4xl font-bold tracking-tight">PUGmonkey</h1>
+	<h1 class="text-4xl font-bold tracking-tight">RNG</h1>
 	{#if data.user}
 		<p class="text-neutral-300">
 			Signed in as <strong data-testid="persona-name">{data.user.personaName}</strong>.

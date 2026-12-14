@@ -3,7 +3,7 @@ import { and, eq, gt } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { allowedUsers, sessions, users } from '../db/schema';
 
-export const SESSION_COOKIE = 'pm_session';
+export const SESSION_COOKIE = 'rng_session';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Sliding expiry: extend once less than this much time is left, so we don't write on every request. */
 const RENEW_WHEN_LEFT_MS = 15 * 24 * 60 * 60 * 1000;

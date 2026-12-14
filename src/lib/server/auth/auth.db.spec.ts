@@ -1,4 +1,4 @@
-// Service tests against a real Postgres (the compose DB, database pugmonkey_test).
+// Service tests against a real Postgres (the compose DB, database rng_test).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDb } from '../db/client';

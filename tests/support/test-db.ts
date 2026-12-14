@@ -5,7 +5,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 
 export const TEST_DATABASE_URL =
-	process.env.TEST_DATABASE_URL ?? 'postgres://pug:pug@localhost:5432/pugmonkey_test';
+	process.env.TEST_DATABASE_URL ?? 'postgres://pug:pug@localhost:5432/rng_test';
 
 export async function prepareTestDb(url = TEST_DATABASE_URL) {
 	const target = new URL(url);

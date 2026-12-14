@@ -14,13 +14,13 @@ jobs:
         env:
           POSTGRES_USER: pug
           POSTGRES_PASSWORD: pug
-          POSTGRES_DB: pugmonkey
+          POSTGRES_DB: rng
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U pug -d pugmonkey"
+          --health-cmd "pg_isready -U pug -d rng"
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
-      DATABASE_URL: postgres://pug:pug@localhost:5432/pugmonkey
+      DATABASE_URL: postgres://pug:pug@localhost:5432/rng
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

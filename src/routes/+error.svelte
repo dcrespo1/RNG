@@ -4,7 +4,7 @@
 </script>
 
 <svelte:head>
-	<title>{page.status} · PUGmonkey</title>
+	<title>{page.status} · RNG</title>
 </svelte:head>
 
 <main class="mx-auto flex max-w-xl flex-col gap-4 px-6 py-24">
@@ -12,7 +12,7 @@
 	{#if page.status === 403 && page.error?.message === 'not on the list'}
 		<h1 class="text-3xl font-bold">You're not on the list</h1>
 		<p class="text-neutral-400">
-			PUGmonkey is invite-only. Ask a site admin to add your SteamID64, then sign in again.
+			RNG is invite-only. Ask a site admin to add your SteamID64, then sign in again.
 		</p>
 	{:else}
 		<h1 class="text-3xl font-bold">{page.error?.message ?? 'Something went wrong'}</h1>

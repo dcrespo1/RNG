@@ -4,7 +4,7 @@ import { steamId64 } from './lib/server/steam-id';
 
 export const variables = defineEnvVars({
 	DATABASE_URL: {
-		description: 'Postgres connection string, e.g. postgres://pug:pug@localhost:5432/pugmonkey',
+		description: 'Postgres connection string, e.g. postgres://pug:pug@localhost:5432/rng',
 		schema: z.url({ protocol: /^postgres(ql)?$/ })
 	},
 	STEAM_API_KEY: {

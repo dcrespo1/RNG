@@ -14,7 +14,7 @@
 
 <header class="border-b border-neutral-800">
 	<nav class="mx-auto flex max-w-4xl items-center gap-4 px-6 py-3">
-		<a href={resolve('/')} class="font-bold tracking-tight">PUGmonkey</a>
+		<a href={resolve('/')} class="font-bold tracking-tight">RNG</a>
 		{#if data.user}
 			{#if data.user.isAdmin}
 				<a

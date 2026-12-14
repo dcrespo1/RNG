@@ -7,7 +7,7 @@
 </script>
 
 <svelte:head>
-	<title>Allow-list · PUGmonkey</title>
+	<title>Allow-list · RNG</title>
 </svelte:head>
 
 <main class="mx-auto flex max-w-4xl flex-col gap-8 px-6 py-10">
