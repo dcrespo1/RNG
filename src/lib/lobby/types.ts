@@ -11,6 +11,10 @@ export type Series = 'bo1' | 'bo3';
 export type MapMode = 'fixed' | 'veto';
 export type Side = 'ct' | 't' | 'knife';
 export const MAPS_IN_SERIES: Record<Series, number> = { bo1: 1, bo3: 3 };
+/** Every veto step (captain or team vote) gets this long before the server decides. */
+export const VETO_STEP_SECONDS = 10;
+export type VetoMethod = 'admin' | 'captain' | 'vote' | 'random';
+export type VetoStepAction = 'ban' | 'pick' | 'side';
 
 /** A map as the UI needs it. `imageVersion` 0 = no screenshot. */
 export type MapInfo = {
@@ -63,13 +67,53 @@ export type LobbySnapshot = {
 	mapMode: MapMode;
 	wingman: boolean;
 	/** The maps to be played, in order, once chosen (fixed) or vetoed. */
-	maps: (MapInfo & { side: Side | null })[];
+	maps: (MapInfo & {
+		side: Side;
+		/** The team that starts on `side` (null when knife). */
+		sideTeam: TeamNo | null;
+		/** The team that picked it (null for fixed maps and the decider). */
+		pickedBy: TeamNo | null;
+	})[];
 	/** In join order. */
 	members: LobbyMember[];
 	/** Team names, once teams are formed (random shuffle or draft start). */
 	teams: Record<TeamNo, string> | null;
 	/** While the lobby is in a draft: whose captain is picking (null once every player is picked). */
 	draft: { onTheClock: TeamNo | null; firstPick: TeamNo } | null;
+	/** Once the veto has started (and until it is cleared). */
+	veto: VetoView | null;
+};
+
+export type VetoView = {
+	/** The coin-flip winner, Team A in the veto order. */
+	teamA: TeamNo;
+	/** Captains act alone (draft lobbies) or each team votes (random lobbies). */
+	mode: 'captain' | 'vote';
+	/** The frozen map pool, in pool order. */
+	pool: MapInfo[];
+	sequence: { team: TeamNo; action: VetoStepAction }[];
+	/** The log so far, including the decider once the veto is done. */
+	steps: {
+		idx: number;
+		team: TeamNo | null;
+		action: VetoStepAction | 'decider';
+		mapId: number;
+		side: Side | null;
+		method: VetoMethod | null;
+		actorSteamId: string | null;
+	}[];
+	/** The step that is running, or null when the veto is done. */
+	current: {
+		idx: number;
+		team: TeamNo;
+		action: VetoStepAction;
+		/** For a side step: the map it is for. */
+		mapId: number | null;
+		/** Milliseconds left when this snapshot was made (clients count down from receipt). */
+		msLeft: number;
+	} | null;
+	/** Team votes for the running step (vote mode). */
+	votes: { steamId: string; mapId: number | null; side: 'ct' | 't' | null }[];
 };
 
 /** Lobbies in these states still hold their code and their members. */

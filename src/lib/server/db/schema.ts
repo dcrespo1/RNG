@@ -71,6 +71,8 @@ export const series = pgEnum('series', ['bo1', 'bo3']);
 export const mapMode = pgEnum('map_mode', ['fixed', 'veto']);
 export const vetoAction = pgEnum('veto_action', ['ban', 'pick', 'side', 'decider']);
 export const side = pgEnum('side', ['ct', 't', 'knife']);
+/** How a veto step was decided: the lobby admin (fixed maps), a captain, a team vote, or the timer. */
+export const vetoMethod = pgEnum('veto_method', ['admin', 'captain', 'vote', 'random']);
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -118,6 +120,12 @@ export const lobbies = pgTable(
 		wingman: boolean('wingman').notNull().default(false),
 		/** Draft only: the team whose captain picks first (coin flip at draft start). */
 		firstPick: integer('first_pick'),
+		/** Veto only: the team that won the coin flip and acts as Team A. */
+		vetoTeamA: integer('veto_team_a'),
+		/** Veto only: the map pool, frozen when the veto starts (in pool order). */
+		vetoPool: integer('veto_pool').array(),
+		/** Veto only: when the current step's timer runs out; null when no veto step is running. */
+		vetoDeadline: timestamp('veto_deadline', { withTimezone: true }),
 		/** Increments on every change: optimistic concurrency and client resync. */
 		version: integer('version').notNull().default(1),
 		...timestamps
@@ -130,7 +138,12 @@ export const lobbies = pgTable(
 		index('lobbies_code_idx').on(t.code),
 		check('lobbies_team_size_check', sql`${t.teamSize} between 2 and 5`),
 		check('lobbies_spectator_slots_check', sql`${t.spectatorSlots} between 0 and 10`),
-		check('lobbies_first_pick_check', sql`${t.firstPick} in (1, 2)`)
+		check('lobbies_first_pick_check', sql`${t.firstPick} in (1, 2)`),
+		check('lobbies_veto_team_a_check', sql`${t.vetoTeamA} in (1, 2)`),
+		// The timer sweep looks for due steps.
+		index('lobbies_veto_deadline_idx')
+			.on(t.vetoDeadline)
+			.where(sql`${t.vetoDeadline} is not null`)
 	]
 );
 
@@ -196,11 +209,33 @@ export const vetoSteps = pgTable(
 			.references(() => maps.id),
 		side: side('side'),
 		actorSteamId: text('actor_steam_id').references(() => users.steamId),
+		method: vetoMethod('method'),
 		at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 		...timestamps
 	},
 	(t) => [
 		primaryKey({ columns: [t.lobbyId, t.idx] }),
 		check('veto_steps_team_check', sql`${t.team} in (1, 2)`)
+	]
+);
+
+/** Random-teams veto: each player's (changeable) vote for the step that is running. */
+export const vetoVotes = pgTable(
+	'veto_votes',
+	{
+		lobbyId: uuid('lobby_id')
+			.notNull()
+			.references(() => lobbies.id, { onDelete: 'cascade' }),
+		stepIdx: integer('step_idx').notNull(),
+		steamId: text('steam_id')
+			.notNull()
+			.references(() => users.steamId),
+		mapId: integer('map_id').references(() => maps.id, { onDelete: 'cascade' }),
+		side: side('side'),
+		...timestamps
+	},
+	(t) => [
+		primaryKey({ columns: [t.lobbyId, t.stepIdx, t.steamId] }),
+		check('veto_votes_one_choice', sql`(${t.mapId} is null) <> (${t.side} is null)`)
 	]
 );

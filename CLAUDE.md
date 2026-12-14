@@ -202,10 +202,10 @@ Build the map pool admin page (seeded), the BO1/BO3 setting, and fixed map selec
 [x] Fixed mode requires exactly 1 or 3 distinct maps, and the lobby moves to ready
 M5 — Map veto
 Build a veto engine driven by sequence data (BO1 and BO3 from section 2), the coin flip, side choices, and the live veto board UI.
-[ ] A BO3 veto produces 3 maps in order with sides, matching the documented sequence step by step
-[ ] A BO1 veto leaves exactly 1 map, and knife is recorded for the side
-[ ] Out-of-turn, banned-map, and repeated actions are rejected server-side (unit and E2E)
-[ ] Both captains and spectators see each step live; a page refresh restores the exact state from veto_steps
+[x] A BO3 veto produces 3 maps in order with sides, matching the documented sequence step by step
+[x] A BO1 veto leaves exactly 1 map, and knife is recorded for the side
+[x] Out-of-turn, banned-map, and repeated actions are rejected server-side (unit and E2E)
+[x] Both captains and spectators see each step live; a page refresh restores the exact state from veto_steps
 M6 — Review and launch (against the mock)
 Build the generated G5API client, server selection, the launch sequence, and error handling, all against the mock G5API.
 [ ] task g5:gen regenerates types from openapi.yaml; the build fails if the types and the calls disagree
@@ -223,7 +223,7 @@ Settle these before the milestone listed next to each. Claude should ask about t
 [ ] Teams in G5API (before M6). Create fresh teams per match, or keep persistent teams keyed by roster? Fresh is simpler; persistent keeps G5API stats per team.
 [ ] Game server plugin (before M7). MatchZy or Get5? It affects which match-config fields G5API accepts for sides and knife.
 [x] Lobby size (before M2). Decided 2026-12-13: team size 2–5 per side (G5API players_per_team), set by the lobby admin, default 5. Spectator slots 0–10 beyond the player slots, default 2, sent as spectator_auths at launch. For 2v2 the lobby admin chooses Wingman on/off (G5API wingman flag; Wingman needs its own map pool, built in M4). This replaces lobbies.capacity with team_size + spectator_slots, and lobby_members gets role (player/spectator).
-[ ] Random-mode veto (before M5). Who acts for each team when there are no captains: the lobby admin for both, or a named player per team?
+[x] Random-mode veto (before M5). Decided 2026-12-13: an interactive team vote. Every player on the acting team may vote during the step's 10 seconds (votes can be changed); when time is up the most-voted choice wins, ties are broken at random among the leaders, and no votes means a random valid choice.
 [ ] Hosting (before M7). Homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam Web API key?
 
 Implementation notes (SvelteKit 3, learned in M0)
@@ -251,6 +251,14 @@ Map rules chosen in M4
 • maps.active = 5v5 pool, maps.wingman = Wingman pool. Seeded on first boot when empty: the 7 maps enabled on Dylan's G5API, plus a best-guess Wingman list (inferno, nuke, vertigo, overpass) that Dylan should verify.
 • Match format (series, map mode, Wingman) is editable in setup and teams, locked from maps on. Wingman only for 2v2; changing the team size away from 2 turns it off.
 • Teams → maps via "Continue to maps" (random locked, or draft complete). Fixed mode writes one veto_steps 'pick' per map with side 'knife'; the snapshot's maps come from pick/decider steps. ready → maps ("Change maps") keeps teams; reset clears teams and maps.
+
+Veto rules chosen in M5 (Dylan, 2026-12-13)
+• The lobby admin presses "Start veto" in the maps state. Every step lasts VETO_STEP_SECONDS = 10 in both modes. Captains (draft lobbies) act alone, and their choice counts at once; when time runs out the server makes a random valid choice. Random-team lobbies use the team vote above (voting never ends a step early).
+• Sequences: 5v5 BO3 and BO1 as in the spec, and they need exactly 7 maps in the 5v5 pool. Wingman: teams alternate bans until one map is left, BO1 only (a Wingman BO3 uses fixed maps); any Wingman pool of 2+ maps.
+• The coin flip (lobbies.veto_team_a) makes that team "Team A". The pool is frozen at start (lobbies.veto_pool). A side step records the side that the choosing team starts on (veto_steps.team = the chooser). veto_steps.method = admin/captain/vote/random. The last map is written as a 'decider' row with side knife.
+• The deadline lives in lobbies.veto_deadline. A 250 ms interval started in hooks init (sweepVetoTimers) resolves due steps under the lobby row lock, so restarts and multiple instances are safe. Actions carry the step index the player saw, so a late or double click can't land on the next step.
+• Snapshots carry msLeft (not a timestamp), so browser clock skew doesn't matter. Votes are visible to everyone in the lobby.
+• Reset, a player leaving, or "Change maps" clears the veto (steps, votes, coin flip, pool, timer).
 
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 

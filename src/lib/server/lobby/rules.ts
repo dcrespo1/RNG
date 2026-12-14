@@ -36,7 +36,15 @@ export type LobbyError =
 	| 'wrong_map_count'
 	| 'duplicate_map'
 	| 'map_not_in_pool'
-	| 'wingman_needs_2v2';
+	| 'wingman_needs_2v2'
+	| 'veto_pool_size'
+	| 'veto_wingman_bo1'
+	| 'veto_not_running'
+	| 'veto_already_started'
+	| 'veto_step_over'
+	| 'not_veto_captain'
+	| 'map_unavailable'
+	| 'bad_choice';
 
 export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_found: 'No lobby with that code.',
@@ -62,7 +70,7 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_in_draft: 'No draft is running.',
 	draft_complete: 'The draft is already complete.',
 	not_captain: 'Only captains pick players.',
-	not_your_turn: "It's not your turn to pick.",
+	not_your_turn: "It's not your turn.",
 	not_in_pool: "That player can't be picked.",
 	already_picked: 'That player was already picked.',
 	already_in_setup: 'The lobby is already in setup.',
@@ -73,7 +81,16 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 	wrong_map_count: 'Choose exactly 1 map for a BO1 or 3 maps for a BO3.',
 	duplicate_map: 'Each map can only be chosen once.',
 	map_not_in_pool: "That map isn't in the pool for this lobby.",
-	wingman_needs_2v2: 'Wingman is only for 2v2 lobbies.'
+	wingman_needs_2v2: 'Wingman is only for 2v2 lobbies.',
+	veto_pool_size:
+		'The veto needs exactly 7 maps in the 5v5 pool (2 or more for Wingman). Ask a site admin to adjust the pool, or use fixed maps.',
+	veto_wingman_bo1: 'The Wingman veto is BO1 only. Use fixed maps for a Wingman BO3.',
+	veto_not_running: 'No map veto is running.',
+	veto_already_started: 'The veto has already started.',
+	veto_step_over: 'That step is already over.',
+	not_veto_captain: "Only your team's captain acts in the veto.",
+	map_unavailable: 'That map is already banned or picked.',
+	bad_choice: "That choice doesn't fit this step."
 };
 
 type Counts = { players: number; spectators: number };

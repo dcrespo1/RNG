@@ -78,7 +78,7 @@ test('captains draft: coin flip, only the captain on the clock can pick, last pi
 		form: { steamId: E2E.dana.steamId },
 		headers: { origin: new URL(waiting.url()).origin, 'x-sveltekit-action': 'true' }
 	});
-	expect(await res.text()).toContain("It's not your turn to pick.");
+	expect(await res.text()).toContain("It's not your turn.");
 
 	// Alternate: first captain, second captain, first captain; the last player is auto-assigned.
 	await onClock.getByRole('button', { name: `Pick ${E2E.dana.name}` }).click();

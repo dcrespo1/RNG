@@ -43,6 +43,13 @@
       "when": 1797204817027,
       "tag": "0005_map_icons",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797207230556,
+      "tag": "0006_veto",
+      "breakpoints": true
     }
   ]
 }

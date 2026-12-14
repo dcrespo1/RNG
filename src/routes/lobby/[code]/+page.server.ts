@@ -18,9 +18,11 @@ import {
 	setCaptain,
 	shuffleTeams,
 	startDraft,
+	startVeto,
 	switchRole,
 	updateFormat,
 	updateSettings,
+	vetoChoose,
 	type Result
 } from '#lib/server/lobby/service.js';
 import { steamId64 } from '#lib/server/steam-id.js';
@@ -49,6 +51,14 @@ const rename = z.object({
 	team: z.enum(['1', '2']).transform((t) => (t === '1' ? 1 : 2)),
 	name: z.string().trim().min(1).max(TEAM_NAME_MAX)
 });
+
+const vetoChoice = z.union([
+	z.object({
+		step: z.coerce.number().int().min(0).max(50),
+		mapId: z.coerce.number().int().positive()
+	}),
+	z.object({ step: z.coerce.number().int().min(0).max(50), side: z.enum(['ct', 't']) })
+]);
 
 const format = z.object({
 	series: z.enum(['bo1', 'bo3']),
@@ -156,6 +166,17 @@ export const actions: Actions = {
 			.safeParse((await request.formData()).getAll('map'));
 		if (!ids.success) return lobbyFail('wrong_map_count');
 		return done(await chooseFixedMaps(db, lobbyId, me, ids.data));
+	},
+	startVeto: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await startVeto(db, lobbyId, me));
+	},
+	veto: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const parsed = vetoChoice.safeParse(await form(request));
+		if (!parsed.success) return lobbyFail('bad_choice');
+		const { step, ...choice } = parsed.data;
+		return done(await vetoChoose(db, lobbyId, me, step, choice));
 	},
 	changeMaps: async ({ locals, params, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);

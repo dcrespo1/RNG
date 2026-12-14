@@ -1,11 +1,15 @@
 // Lobby service: every state change runs in one transaction that locks the lobby row, applies the
 // pure rules, bumps `version`, and queues a NOTIFY (Postgres delivers it only on commit).
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { lobbies, lobbyMembers, lobbyTeams, maps, users, vetoSteps } from '../db/schema';
+import { lobbies, lobbyMembers, lobbyTeams, maps, users, vetoSteps, vetoVotes } from '../db/schema';
 import {
 	ACTIVE_STATES,
 	TEAM_NAME_MAX,
+	VETO_STEP_SECONDS,
+	type MapInfo,
+	type VetoMethod,
+	type VetoView,
 	type LobbyRole,
 	type LobbySnapshot,
 	type LobbyState,
@@ -29,6 +33,18 @@ import {
 import { canTransition } from './state';
 import { validateFixedMaps } from '../maps/rules';
 import { shownIconVersion, shownImageVersion } from '../maps/service';
+import {
+	apply as applyVeto,
+	current as vetoCurrent,
+	isDone as vetoIsDone,
+	sequenceFor,
+	tally,
+	type Choice,
+	type Entry,
+	type VetoError,
+	type VetoState,
+	type VetoTeam
+} from '../veto/engine';
 
 export const LOBBY_CHANNEL = 'lobby_events';
 
@@ -72,8 +88,8 @@ async function memberRows(db: Db | Tx, lobbyId: string) {
 		.orderBy(asc(lobbyMembers.joinedAt), asc(lobbyMembers.steamId));
 }
 
-async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
-	const [rows, profiles, teamRows, chosen] = await Promise.all([
+async function snapshot(db: Db | Tx, lobby: Lobby, now = new Date()): Promise<LobbySnapshot> {
+	const [rows, profiles, teamRows, steps] = await Promise.all([
 		memberRows(db, lobby.id),
 		db
 			.select({
@@ -85,8 +101,10 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 			.innerJoin(users, eq(users.steamId, lobbyMembers.steamId))
 			.where(eq(lobbyMembers.lobbyId, lobby.id)),
 		db.select().from(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id)),
-		chosenMaps(db, lobby.id)
+		vetoRows(db, lobby.id)
 	]);
+	const info = await mapInfo(db, [...steps.map((r) => r.mapId), ...(lobby.vetoPool ?? [])]);
+	const veto = await vetoView(db, lobby, steps, info, now);
 	const profile = new Map(profiles.map((p) => [p.steamId, p]));
 	const name = (t: TeamNo) => teamRows.find((r) => r.team === t)?.name;
 	const draft = lobby.state === 'teams' ? draftStateOf(lobby, rows) : null;
@@ -103,7 +121,7 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 		series: lobby.series,
 		mapMode: lobby.mapMode,
 		wingman: lobby.wingman,
-		maps: chosen,
+		maps: playedMaps(steps, info),
 		members: rows.map((m) => ({
 			steamId: m.steamId,
 			personaName: profile.get(m.steamId)?.personaName ?? m.steamId,
@@ -115,25 +133,125 @@ async function snapshot(db: Db | Tx, lobby: Lobby): Promise<LobbySnapshot> {
 			pickIndex: m.pickIndex
 		})),
 		teams: name(1) && name(2) ? { 1: name(1)!, 2: name(2)! } : null,
-		draft: draft ? { onTheClock: onTheClock(draft), firstPick: draft.firstPick } : null
+		draft: draft ? { onTheClock: onTheClock(draft), firstPick: draft.firstPick } : null,
+		veto
 	};
 }
 
-/** Maps to be played, in order: the pick/decider steps of the map log. */
-function chosenMaps(db: Db | Tx, lobbyId: string) {
+type VetoRow = typeof vetoSteps.$inferSelect;
+
+function vetoRows(db: Db | Tx, lobbyId: string): Promise<VetoRow[]> {
 	return db
+		.select()
+		.from(vetoSteps)
+		.where(eq(vetoSteps.lobbyId, lobbyId))
+		.orderBy(asc(vetoSteps.idx));
+}
+
+async function mapInfo(db: Db | Tx, ids: number[]): Promise<Map<number, MapInfo>> {
+	if (!ids.length) return new Map();
+	const rows = await db
 		.select({
 			id: maps.id,
 			name: maps.name,
 			displayName: maps.displayName,
 			imageVersion: shownImageVersion,
-			iconVersion: shownIconVersion,
-			side: vetoSteps.side
+			iconVersion: shownIconVersion
 		})
-		.from(vetoSteps)
-		.innerJoin(maps, eq(maps.id, vetoSteps.mapId))
-		.where(and(eq(vetoSteps.lobbyId, lobbyId), inArray(vetoSteps.action, ['pick', 'decider'])))
-		.orderBy(asc(vetoSteps.idx));
+		.from(maps)
+		.where(inArray(maps.id, [...new Set(ids)]));
+	return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** Maps to be played, in order: picks, then the decider; side steps set the side of their map. */
+function playedMaps(steps: VetoRow[], info: Map<number, MapInfo>): LobbySnapshot['maps'] {
+	const out: LobbySnapshot['maps'] = [];
+	for (const r of steps) {
+		const m = info.get(r.mapId);
+		if (!m) continue;
+		if (r.action === 'pick' || r.action === 'decider') {
+			const pickedBy = r.action === 'pick' && r.method !== 'admin' ? asTeam(r.team) : null;
+			out.push({ ...m, side: r.side ?? 'knife', sideTeam: null, pickedBy });
+		} else if (r.action === 'side') {
+			const target = out.find((p) => p.id === r.mapId);
+			if (target && r.side) Object.assign(target, { side: r.side, sideTeam: asTeam(r.team) });
+		}
+	}
+	return out;
+}
+
+// ---------- veto state, rebuilt from rows
+
+const VETO_STEP_MS = VETO_STEP_SECONDS * 1000;
+const deadlineFrom = (now: Date) => new Date(now.getTime() + VETO_STEP_MS);
+
+const vetoLetter = (lobby: Lobby, team: number | null): VetoTeam =>
+	team === lobby.vetoTeamA ? 'A' : 'B';
+const vetoTeamNo = (lobby: Lobby, t: VetoTeam): TeamNo =>
+	(t === 'A' ? lobby.vetoTeamA : 3 - lobby.vetoTeamA!) as TeamNo;
+
+function vetoStateOf(lobby: Lobby, steps: VetoRow[]): VetoState | null {
+	if (lobby.mapMode !== 'veto' || !lobby.vetoTeamA || !lobby.vetoPool) return null;
+	const seq = sequenceFor(lobby.series, lobby.wingman, lobby.vetoPool.length);
+	if ('error' in seq) return null;
+	const log: Entry[] = steps.map((r): Entry => {
+		if (r.action === 'decider') return { action: 'decider', mapId: r.mapId };
+		const team = vetoLetter(lobby, r.team);
+		if (r.action === 'side') {
+			return { action: 'side', team, mapId: r.mapId, side: r.side === 't' ? 't' : 'ct' };
+		}
+		return { action: r.action, team, mapId: r.mapId };
+	});
+	return { sequence: seq.sequence, pool: lobby.vetoPool, log };
+}
+
+async function vetoView(
+	db: Db | Tx,
+	lobby: Lobby,
+	steps: VetoRow[],
+	info: Map<number, MapInfo>,
+	now: Date
+): Promise<VetoView | null> {
+	const state = vetoStateOf(lobby, steps);
+	if (!state) return null;
+	const cur = vetoCurrent(state);
+	const votes =
+		cur && lobby.teamMode === 'random'
+			? await db
+					.select({ steamId: vetoVotes.steamId, mapId: vetoVotes.mapId, side: vetoVotes.side })
+					.from(vetoVotes)
+					.where(and(eq(vetoVotes.lobbyId, lobby.id), eq(vetoVotes.stepIdx, cur.idx)))
+			: [];
+	return {
+		teamA: lobby.vetoTeamA as TeamNo,
+		mode: lobby.teamMode === 'draft' ? 'captain' : 'vote',
+		pool: state.pool.map((id) => info.get(id)).filter((m): m is MapInfo => !!m),
+		sequence: state.sequence.map((st) => ({ team: vetoTeamNo(lobby, st.team), action: st.action })),
+		steps: steps.map((r) => ({
+			idx: r.idx,
+			team: asTeam(r.team),
+			action: r.action,
+			mapId: r.mapId,
+			side: r.side,
+			method: r.method,
+			actorSteamId: r.actorSteamId
+		})),
+		current:
+			cur && lobby.vetoDeadline
+				? {
+						idx: cur.idx,
+						team: vetoTeamNo(lobby, cur.team),
+						action: cur.action,
+						mapId: cur.mapId,
+						msLeft: Math.max(0, lobby.vetoDeadline.getTime() - now.getTime())
+					}
+				: null,
+		votes: votes.map((v) => ({
+			steamId: v.steamId,
+			mapId: v.mapId,
+			side: v.side === 'ct' || v.side === 't' ? v.side : null
+		}))
+	};
 }
 
 /** The lobby a code points at: the active one if any, otherwise the most recent finished one. */
@@ -225,8 +343,18 @@ async function clearTeams(tx: Tx, lobby: Lobby): Promise<Partial<Lobby>> {
 		.set({ team: null, pickIndex: null })
 		.where(eq(lobbyMembers.lobbyId, lobby.id));
 	await tx.delete(lobbyTeams).where(eq(lobbyTeams.lobbyId, lobby.id));
-	await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobby.id));
-	return { firstPick: null, ...(lobby.state === 'open' ? {} : { state: 'open' as const }) };
+	return {
+		...(await clearMaps(tx, lobby.id)),
+		firstPick: null,
+		...(lobby.state === 'open' ? {} : { state: 'open' as const })
+	};
+}
+
+/** Forgets chosen maps and any veto (log, votes, coin flip, frozen pool, timer). */
+async function clearMaps(tx: Tx, lobbyId: string): Promise<Partial<Lobby>> {
+	await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobbyId));
+	await tx.delete(vetoVotes).where(eq(vetoVotes.lobbyId, lobbyId));
+	return { vetoTeamA: null, vetoPool: null, vetoDeadline: null };
 }
 
 const teamsFormed = (members: MemberRow[]) => members.some((m) => m.team !== null);
@@ -616,6 +744,9 @@ export function updateFormat(
 		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
 		if (lobby.state !== 'open' && lobby.state !== 'teams') return err('not_open');
 		if (next.wingman && lobby.teamSize !== 2) return err('wingman_needs_2v2');
+		if (next.wingman && next.mapMode === 'veto' && next.series !== 'bo1') {
+			return err('veto_wingman_bo1');
+		}
 		return { ok: true, patch: next };
 	});
 }
@@ -635,7 +766,8 @@ export async function offeredMapIds(db: Db | Tx, wingman: boolean): Promise<numb
 	const rows = await db
 		.select({ id: maps.id })
 		.from(maps)
-		.where(wingman ? eq(maps.wingman, true) : eq(maps.active, true));
+		.where(wingman ? eq(maps.wingman, true) : eq(maps.active, true))
+		.orderBy(asc(maps.sortOrder), asc(maps.id));
 	return rows.map((r) => r.id);
 }
 
@@ -652,7 +784,7 @@ export function chooseFixedMaps(
 		if (lobby.mapMode !== 'fixed') return err('wrong_map_mode');
 		const problem = validateFixedMaps(lobby.series, await offeredMapIds(tx, lobby.wingman), mapIds);
 		if (problem) return err(problem);
-		await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobbyId));
+		const cleared = await clearMaps(tx, lobbyId);
 		await tx.insert(vetoSteps).values(
 			mapIds.map((mapId, idx) => ({
 				lobbyId,
@@ -661,10 +793,11 @@ export function chooseFixedMaps(
 				action: 'pick' as const,
 				mapId,
 				side: 'knife' as const,
-				actorSteamId: actor
+				actorSteamId: actor,
+				method: 'admin' as const
 			}))
 		);
-		return { ok: true, patch: { state: 'ready' } };
+		return { ok: true, patch: { ...cleared, state: 'ready' } };
 	});
 }
 
@@ -673,7 +806,172 @@ export function changeMaps(db: Db, lobbyId: string, actor: string): Promise<Resu
 	return mutate(db, lobbyId, async (tx, lobby) => {
 		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
 		if (lobby.state !== 'ready') return err('bad_transition');
-		await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobbyId));
-		return { ok: true, patch: { state: 'maps' } };
+		return { ok: true, patch: { ...(await clearMaps(tx, lobbyId)), state: 'maps' } };
 	});
+}
+
+// ---------- map veto
+
+type Clock = { now?: Date; rng?: Rng };
+
+/** Lobby admin, maps state, veto mode: freeze the pool, flip the coin for Team A, start step 1. */
+export function startVeto(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	{ now = new Date(), rng = cryptoRng }: Clock = {}
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (lobby.state !== 'maps') return err('bad_transition');
+		if (lobby.mapMode !== 'veto') return err('wrong_map_mode');
+		if (lobby.vetoTeamA) return err('veto_already_started');
+		const pool = await offeredMapIds(tx, lobby.wingman);
+		const seq = sequenceFor(lobby.series, lobby.wingman, pool.length);
+		if ('error' in seq) return err(seq.error);
+		await clearMaps(tx, lobbyId);
+		return {
+			ok: true,
+			patch: { vetoTeamA: coinFlip(rng), vetoPool: pool, vetoDeadline: deadlineFrom(now) }
+		};
+	});
+}
+
+const vetoErrors: Record<VetoError, LobbyError> = {
+	veto_done: 'veto_not_running',
+	not_your_turn: 'not_your_turn',
+	need_map: 'bad_choice',
+	need_side: 'bad_choice',
+	map_unavailable: 'map_unavailable'
+};
+
+/** Applies one step, appends its log rows (plus the decider), then arms the next timer or finishes. */
+async function commitVetoStep(
+	tx: Tx,
+	lobby: Lobby,
+	state: VetoState,
+	team: VetoTeam,
+	choice: Choice,
+	method: VetoMethod,
+	actor: string | null,
+	now: Date
+): Promise<Mutation> {
+	const res = applyVeto(state, team, choice);
+	if ('error' in res) return err(vetoErrors[res.error]);
+	const fresh = res.state.log.slice(state.log.length);
+	await tx.insert(vetoSteps).values(
+		fresh.map((e, i) => ({
+			lobbyId: lobby.id,
+			idx: state.log.length + i,
+			team: e.action === 'decider' ? null : vetoTeamNo(lobby, e.team),
+			action: e.action,
+			mapId: e.mapId,
+			side: e.action === 'side' ? e.side : e.action === 'decider' ? ('knife' as const) : null,
+			actorSteamId: e.action === 'decider' ? null : actor,
+			method: e.action === 'decider' ? null : method,
+			at: now
+		}))
+	);
+	return {
+		ok: true,
+		patch: vetoIsDone(res.state)
+			? { state: 'ready', vetoDeadline: null }
+			: { vetoDeadline: deadlineFrom(now) }
+	};
+}
+
+/**
+ * A player acts on the running step. Draft lobbies: the acting team's captain decides on the spot.
+ * Random lobbies: any player of the acting team casts (or changes) a vote, counted when time is up.
+ * `stepIdx` is the step the player saw, so a late click can't land on the next step.
+ */
+export function vetoChoose(
+	db: Db,
+	lobbyId: string,
+	actor: string,
+	stepIdx: number,
+	choice: Choice,
+	{ now = new Date() }: Clock = {}
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, members) => {
+		if (lobby.state !== 'maps') return err('veto_not_running');
+		const state = vetoStateOf(lobby, await vetoRows(tx, lobbyId));
+		const cur = state && vetoCurrent(state);
+		if (!state || !cur || !lobby.vetoDeadline) return err('veto_not_running');
+		if (cur.idx !== stepIdx || lobby.vetoDeadline <= now) return err('veto_step_over');
+
+		const me = members.find((m) => m.steamId === actor);
+		if (!me) return err('not_member');
+		const team = vetoTeamNo(lobby, cur.team);
+		if (me.role !== 'player' || me.team !== team) return err('not_your_turn');
+
+		if (lobby.teamMode === 'draft') {
+			if (!me.isCaptain) return err('not_veto_captain');
+			return commitVetoStep(tx, lobby, state, cur.team, choice, 'captain', actor, now);
+		}
+
+		const check = applyVeto(state, cur.team, choice);
+		if ('error' in check) return err(vetoErrors[check.error]);
+		const vote = {
+			mapId: 'mapId' in choice ? choice.mapId : null,
+			side: 'side' in choice ? choice.side : null
+		};
+		await tx
+			.insert(vetoVotes)
+			.values({ lobbyId, stepIdx, steamId: actor, ...vote })
+			.onConflictDoUpdate({
+				target: [vetoVotes.lobbyId, vetoVotes.stepIdx, vetoVotes.steamId],
+				set: { ...vote, updatedAt: now }
+			});
+		return { ok: true };
+	});
+}
+
+/**
+ * The running step's timer is up: count the team's votes (random lobbies), or choose at random
+ * (no votes, or a captain who didn't act). A no-op unless the step really is due.
+ */
+export function resolveDueVeto(
+	db: Db,
+	lobbyId: string,
+	{ now = new Date(), rng = cryptoRng }: Clock = {}
+): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby) => {
+		if (lobby.state !== 'maps' || !lobby.vetoDeadline || lobby.vetoDeadline > now) {
+			return err('veto_not_running');
+		}
+		const state = vetoStateOf(lobby, await vetoRows(tx, lobbyId));
+		const cur = state && vetoCurrent(state);
+		if (!state || !cur) return err('veto_not_running');
+
+		const votes =
+			lobby.teamMode === 'random'
+				? await tx
+						.select({ mapId: vetoVotes.mapId, side: vetoVotes.side })
+						.from(vetoVotes)
+						.where(and(eq(vetoVotes.lobbyId, lobbyId), eq(vetoVotes.stepIdx, cur.idx)))
+				: [];
+		const outcome = tally(
+			state,
+			votes.map((v): Choice =>
+				v.mapId !== null ? { mapId: v.mapId } : { side: v.side === 't' ? 't' : 'ct' }
+			),
+			rng
+		);
+		if (!outcome) return err('veto_not_running');
+		return commitVetoStep(tx, lobby, state, cur.team, outcome.choice, outcome.method, null, now);
+	});
+}
+
+/** Resolves every veto step whose timer is up. Run on a short interval by the server. */
+export async function sweepVetoTimers(db: Db, now = new Date()): Promise<number> {
+	const due = await db
+		.select({ id: lobbies.id })
+		.from(lobbies)
+		.where(and(eq(lobbies.state, 'maps'), lte(lobbies.vetoDeadline, now)));
+	let resolved = 0;
+	for (const { id } of due) {
+		if ((await resolveDueVeto(db, id, { now })).ok) resolved++;
+	}
+	return resolved;
 }

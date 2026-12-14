@@ -4,6 +4,7 @@ import { db } from '#lib/server/db/index.js';
 import { seedAdminsIfEmpty } from '#lib/server/auth/allowlist.js';
 import { importMapImages, seedMapsIfEmpty } from '#lib/server/maps/service.js';
 import { SESSION_COOKIE, validateSession } from '#lib/server/auth/sessions.js';
+import { sweepVetoTimers } from '#lib/server/lobby/service.js';
 import { clearSessionCookie, setSessionCookie } from '#lib/server/auth/index.js';
 
 export const init: ServerInit = async () => {
@@ -21,7 +22,24 @@ export const init: ServerInit = async () => {
 			})
 			.catch((e: Error) => console.warn(`map image import skipped: ${e.message}`));
 	}
+	startVetoTimer();
 };
+
+/**
+ * Veto steps end on a timer: every 250 ms, resolve the steps that are due (votes counted, or a
+ * random choice). The deadline lives in Postgres, so a restart picks up where it left off, and
+ * the row lock makes it safe with more than one app instance.
+ */
+function startVetoTimer() {
+	let running = false;
+	setInterval(() => {
+		if (running) return;
+		running = true;
+		sweepVetoTimers(db)
+			.catch((e: Error) => console.warn(`veto timer sweep failed: ${e.message}`))
+			.finally(() => (running = false));
+	}, 250).unref();
+}
 
 export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.user = null;

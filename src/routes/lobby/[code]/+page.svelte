@@ -5,6 +5,7 @@
 	import Avatar from '#lib/components/Avatar.svelte';
 	import PlayerRow from '#lib/components/lobby/PlayerRow.svelte';
 	import MapCard from '#lib/components/MapCard.svelte';
+	import VetoBoard from '#lib/components/lobby/VetoBoard.svelte';
 	import {
 		MAPS_IN_SERIES,
 		SPECTATOR_SLOTS,
@@ -74,6 +75,16 @@
 				? [...pickedValid, id]
 				: pickedValid;
 	}
+	const vetoPoolOk = $derived(
+		lobby.wingman ? lobby.series === 'bo1' && offered.length >= 2 : offered.length === 7
+	);
+	const vetoOrder = $derived(
+		lobby.wingman
+			? 'The teams take turns banning until one map is left.'
+			: lobby.series === 'bo3'
+				? 'Ban, ban, then each team picks a map (the other team chooses the starting side), then ban, ban. The last map left is the decider.'
+				: 'The coin-flip winner bans 2, the other team bans 3, then the coin-flip winner bans 1. The last map left is played.'
+	);
 	const formatLabel = $derived(
 		[
 			lobby.series.toUpperCase(),
@@ -395,6 +406,47 @@
 		</section>
 	{/if}
 
+	{#if lobby.state === 'maps' && lobby.mapMode === 'veto' && !lobby.veto}
+		<section class="grid gap-3" data-testid="veto-start">
+			<h2 class="text-lg font-semibold">Map veto</h2>
+			<p class="text-sm text-neutral-400">
+				{lobby.teamMode === 'draft'
+					? 'Captains act for their team.'
+					: 'Every player votes for their team; most votes wins, ties and no votes are random.'}
+				A coin flip decides who goes first; each step has 10 seconds. {vetoOrder} Sides are settled by
+				knife round unless a team chooses them.
+			</p>
+			{#if !vetoPoolOk}
+				<p role="alert" class="rounded-md bg-amber-950 px-4 py-2 text-sm text-amber-200">
+					{lobby.wingman && lobby.series === 'bo3'
+						? 'The Wingman veto is BO1 only. Reset and use fixed maps for a Wingman BO3.'
+						: `The veto needs ${lobby.wingman ? 'at least 2 maps in the Wingman pool' : 'exactly 7 maps in the 5v5 pool'} (it has ${offered.length}). A site admin can adjust the pool under Maps.`}
+				</p>
+			{/if}
+			<div class="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
+				{#each offered as m (m.id)}
+					<MapCard map={m} />
+				{/each}
+			</div>
+			{#if amAdmin}
+				<form method="POST" action="?/startVeto" use:enhance>
+					<button
+						disabled={!vetoPoolOk}
+						class="rounded-md bg-emerald-500 px-4 py-2 font-semibold text-emerald-950 disabled:opacity-40"
+					>
+						Start veto
+					</button>
+				</form>
+			{:else}
+				<p class="text-sm text-neutral-400">Waiting for the lobby admin to start the veto…</p>
+			{/if}
+		</section>
+	{/if}
+
+	{#if lobby.veto && (lobby.state === 'maps' || lobby.state === 'ready')}
+		<VetoBoard {lobby} veto={lobby.veto} me={data.me} />
+	{/if}
+
 	{#if lobby.maps.length}
 		<section class="grid gap-3" data-testid="chosen-maps">
 			<h2 class="text-lg font-semibold">Maps</h2>
@@ -404,7 +456,9 @@
 						<MapCard map={m} badge={lobby.maps.length > 1 ? `Map ${i + 1}` : 'Map'}>
 							{#snippet footer()}
 								<span class="rounded bg-black/60 px-2 py-0.5 text-xs text-white/80">
-									{m.side === 'knife' ? 'Knife for sides' : m.side?.toUpperCase()}
+									{m.side === 'knife'
+										? 'Knife for sides'
+										: `${m.sideTeam && lobby.teams ? lobby.teams[m.sideTeam] : 'Team'} starts ${m.side.toUpperCase()}`}
 								</span>
 							{/snippet}
 						</MapCard>
@@ -591,7 +645,7 @@
 								class="rounded-md border-neutral-700 bg-neutral-900"
 							>
 								<option value="fixed">Lobby admin picks</option>
-								<option value="veto" disabled>Captain veto (coming in M5)</option>
+								<option value="veto">Map veto</option>
 							</select>
 						</label>
 						{#if lobby.teamSize === 2}
