@@ -50,6 +50,13 @@
       "when": 1797207230556,
       "tag": "0006_veto",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797209087977,
+      "tag": "0007_launch",
+      "breakpoints": true
     }
   ]
 }

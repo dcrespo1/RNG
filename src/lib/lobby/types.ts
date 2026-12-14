@@ -82,6 +82,17 @@ export type LobbySnapshot = {
 	draft: { onTheClock: TeamNo | null; firstPick: TeamNo } | null;
 	/** Once the veto has started (and until it is cleared). */
 	veto: VetoView | null;
+	launch: {
+		/** A launch is running right now. */
+		launching: boolean;
+		/** Why the last attempt failed (cleared by the next attempt). */
+		error: string | null;
+		/** Set once G5API created the match. */
+		matchId: number | null;
+		serverName: string | null;
+		/** ip:port, for `connect`. */
+		serverAddress: string | null;
+	};
 };
 
 export type VetoView = {

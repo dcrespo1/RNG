@@ -85,6 +85,18 @@
 				? 'Ban, ban, then each team picks a map (the other team chooses the starting side), then ban, ban. The last map left is the decider.'
 				: 'The coin-flip winner bans 2, the other team bans 3, then the coin-flip winner bans 1. The last map left is played.'
 	);
+	// Launch.
+	let submitting = $state(false);
+	let copiedConnect = $state(false);
+	const connectCommand = $derived(
+		lobby.launch.serverAddress ? `connect ${lobby.launch.serverAddress}` : null
+	);
+	async function copyConnect() {
+		if (!connectCommand) return;
+		await navigator.clipboard.writeText(connectCommand);
+		copiedConnect = true;
+		setTimeout(() => (copiedConnect = false), 1500);
+	}
 	const formatLabel = $derived(
 		[
 			lobby.series.toUpperCase(),
@@ -237,7 +249,7 @@
 		</p>
 	{/if}
 
-	{#if form?.error}
+	{#if form?.error && form.error !== lobby.launch.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">{form.error}</p>
 	{/if}
 
@@ -465,6 +477,117 @@
 					</li>
 				{/each}
 			</ol>
+		</section>
+	{/if}
+
+	{#if lobby.state === 'ready' || lobby.state === 'launched'}
+		<section
+			class="grid gap-3 rounded-xl border p-4 {lobby.state === 'launched'
+				? 'border-emerald-500/60 bg-emerald-950/30'
+				: 'border-neutral-800'}"
+			data-testid="launch"
+		>
+			{#if lobby.state === 'launched'}
+				<h2 class="text-lg font-semibold">Match launched</h2>
+				<p class="text-sm text-neutral-300">
+					G5API match <span class="font-mono" data-testid="match-id">#{lobby.launch.matchId}</span>
+					{#if lobby.launch.serverName}on <strong>{lobby.launch.serverName}</strong>{/if}. The
+					server loads the match config; join with:
+				</p>
+				{#if connectCommand}
+					<div class="flex flex-wrap items-center gap-2">
+						<code
+							class="rounded-md bg-neutral-900 px-3 py-2 font-mono text-emerald-300"
+							data-testid="connect"
+						>
+							{connectCommand}
+						</code>
+						<button
+							type="button"
+							onclick={copyConnect}
+							class="rounded-md bg-neutral-800 px-3 py-2 text-sm hover:bg-neutral-700"
+						>
+							{copiedConnect ? 'Copied' : 'Copy'}
+						</button>
+					</div>
+				{/if}
+				{#if data.matchUrl}
+					<!-- External G5V link: resolve() is only for this app's own routes. -->
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<a
+						href={data.matchUrl}
+						target="_blank"
+						rel="noreferrer"
+						class="text-sm text-emerald-300 underline"
+					>
+						View the match in G5V
+					</a>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				{/if}
+			{:else}
+				<h2 class="text-lg font-semibold">Launch</h2>
+				{#if lobby.launch.launching}
+					<p class="text-sm text-neutral-300" data-testid="launching" aria-live="polite">
+						Launching… creating the teams and the match in G5API.
+					</p>
+				{/if}
+				{#if lobby.launch.error && !lobby.launch.launching}
+					<p
+						role="alert"
+						class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200"
+						data-testid="launch-error"
+					>
+						{lobby.launch.error}
+					</p>
+				{/if}
+				{#if amAdmin}
+					{#if !data.launch.configured}
+						<p class="rounded-md bg-amber-950 px-4 py-2 text-sm text-amber-200">
+							G5API isn't configured on this server (G5API_URL, G5API_USER_ID, G5API_API_KEY).
+						</p>
+					{:else if data.launch.error}
+						<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
+							Couldn't load servers from G5API: {data.launch.error}
+						</p>
+					{:else if data.launch.servers.length === 0}
+						<p class="text-sm text-neutral-400">
+							No enabled server is free right now. A site admin can enable servers under Servers.
+						</p>
+					{:else}
+						<form
+							method="POST"
+							action="?/launch"
+							class="flex flex-wrap items-end gap-3"
+							use:enhance={() => {
+								submitting = true;
+								return async ({ update }) => {
+									await update();
+									submitting = false;
+								};
+							}}
+						>
+							<label class="grid gap-1 text-sm">
+								Server
+								<select name="serverId" class="rounded-md border-neutral-700 bg-neutral-900">
+									{#each data.launch.servers as srv (srv.id)}
+										<option value={srv.id}>
+											{srv.name}{srv.address ? ` (${srv.address})` : ''}
+										</option>
+									{/each}
+								</select>
+							</label>
+							<button
+								disabled={submitting || lobby.launch.launching}
+								class="rounded-md bg-emerald-500 px-5 py-2 font-semibold text-emerald-950 disabled:opacity-40"
+							>
+								{submitting ? 'Launching…' : 'Launch match'}
+							</button>
+						</form>
+					{/if}
+				{:else if !lobby.launch.launching}
+					<p class="text-sm text-neutral-400">Waiting for the lobby admin to launch the match…</p>
+				{/if}
+			{/if}
 		</section>
 	{/if}
 

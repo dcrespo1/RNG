@@ -208,9 +208,9 @@ Build a veto engine driven by sequence data (BO1 and BO3 from section 2), the co
 [x] Both captains and spectators see each step live; a page refresh restores the exact state from veto_steps
 M6 — Review and launch (against the mock)
 Build the generated G5API client, server selection, the launch sequence, and error handling, all against the mock G5API.
-[ ] task g5:gen regenerates types from openapi.yaml; the build fails if the types and the calls disagree
-[ ] Launch creates two teams and one match in the mock; the payload snapshot matches the lobby configuration
-[ ] A mock failure at any step leaves the lobby in ready, shows an error, and a retry creates no duplicates
+[x] task g5:gen regenerates types from openapi.yaml; the build fails if the types and the calls disagree
+[x] Launch creates two teams and one match in the mock; the payload snapshot matches the lobby configuration
+[x] A mock failure at any step leaves the lobby in ready, shows an error, and a retry creates no duplicates
 M7 — Real G5API and deployment
 Point the app at a real G5API. Build the server list from it, show the match link, and harden for production.
 [ ] A full run from sign-in to launch creates a match that a CS2 server with MatchZy/Get5 actually loads
@@ -219,8 +219,8 @@ Later (not v1): BO5, veto step timers, lobby chat, ready-check, match history pu
 Open questions
 Settle these before the milestone listed next to each. Claude should ask about them rather than guess.
 [x] Backend language (before M0). Decided 2026-12-13: full-stack SvelteKit. This spec assumes full-stack SvelteKit. The alternative is a Go API (chi + sqlc + pgx) with a SvelteKit static front end. Go is more code, but gives a single binary and keeps the veto/draft engines in Go.
-[ ] G5API auth mode (before M6). API key per user, or a service-account login? Confirm from openapi.yaml//api-docs how the key is sent.
-[ ] Teams in G5API (before M6). Create fresh teams per match, or keep persistent teams keyed by roster? Fresh is simpler; persistent keeps G5API stats per team.
+[x] G5API auth mode (before M6). Decided 2026-12-13: one dedicated G5API service account. Its key is sent as the user-api header "<user_id>:<api_key>" (securitySchemes.userApiKey; key generated with PUT /users new_api: true). Env: G5API_URL, G5API_USER_ID, G5API_API_KEY.
+[x] Teams in G5API (before M6). Decided 2026-12-13: fresh teams for every match (two POST /teams per launch; ids kept on lobby_teams.g5_team_id so a retry reuses them).
 [ ] Game server plugin (before M7). MatchZy or Get5? It affects which match-config fields G5API accepts for sides and knife.
 [x] Lobby size (before M2). Decided 2026-12-13: team size 2–5 per side (G5API players_per_team), set by the lobby admin, default 5. Spectator slots 0–10 beyond the player slots, default 2, sent as spectator_auths at launch. For 2v2 the lobby admin chooses Wingman on/off (G5API wingman flag; Wingman needs its own map pool, built in M4). This replaces lobbies.capacity with team_size + spectator_slots, and lobby_members gets role (player/spectator).
 [x] Random-mode veto (before M5). Decided 2026-12-13: an interactive team vote. Every player on the acting team may vote during the step's 10 seconds (votes can be changed); when time is up the most-voted choice wins, ties are broken at random among the leaders, and no votes means a random valid choice.
@@ -259,6 +259,14 @@ Veto rules chosen in M5 (Dylan, 2026-12-13)
 • The deadline lives in lobbies.veto_deadline. A 250 ms interval started in hooks init (sweepVetoTimers) resolves due steps under the lobby row lock, so restarts and multiple instances are safe. Actions carry the step index the player saw, so a late or double click can't land on the next step.
 • Snapshots carry msLeft (not a timestamp), so browser clock skew doesn't matter. Votes are visible to everyone in the lobby.
 • Reset, a player leaving, or "Change maps" clears the veto (steps, votes, coin flip, pool, timer).
+
+Launch rules chosen in M6
+• Client: src/lib/server/g5api/client.ts (openapi-fetch over the generated schema.d.ts) is the only code that calls G5API; g5api/index.ts builds it from env. Services take a G5Api argument (tests pass one backed by a fake fetch). redirect: 'manual'; a 3xx is reported as an auth failure. Every launch call is logged to g5api_calls (never the key).
+• Types: task g5:gen writes schema.d.ts (committed, ESLint-ignored); task g5:check (in CI) fails when it drifts from openapi.yaml. openapi-typescript 7 declares a TS 5 peer; package.json overrides it for that package only.
+• Site admins enable servers on /admin/servers (table game_servers, the one table beyond the spec's nine). The launch screen offers servers G5API lists under /servers/available that are enabled here. The service account sees all servers only if it is a G5API admin; otherwise only public and its own.
+• Launch (lobby/launch.ts): claim (lobbies.launch_started_at, expires after 2 min, doubles as a fencing token) → GET /servers/available → POST /teams ×2 (or PUT on retry) → POST /matches with skip_veto 1, veto_mappool in play order, map_sides (team1_ct/team1_t/knife), players_per_team, spectator_auths, is_pug, wingman → launched. Team and match ids are stored the moment G5API returns them, so retries reuse them; a stored match id skips straight to "launched". Failures after the claim are stored in lobbies.launch_error and shown to everyone; the lobby stays ready. Reset or "Change maps" drops the claim and any match id, and the running launch then stops.
+• Launched lobbies show the match id, `connect ip:port` and a G5V link (G5V_URL + /match/<id>).
+• E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the user-api header against the spec. Failure injection is covered in launch.db.spec.ts.
 
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 

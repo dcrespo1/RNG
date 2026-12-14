@@ -54,6 +54,21 @@ tasks:
     cmds:
       - npm run db:generate -- {{.CLI_ARGS}}
 
+  g5:gen:
+    desc: Regenerate the G5API types from g5api/openapi.yaml (run after the spec changes)
+    cmds:
+      - npm run g5:gen
+
+  g5:check:
+    desc: Fail if the committed G5API types are out of date with g5api/openapi.yaml
+    cmds:
+      - npm run g5:check
+
+  mock:
+    desc: Run the mock G5API (Prism, from the spec) on http://localhost:4010
+    cmds:
+      - docker compose --profile mock up g5api-mock
+
   db:migrate:
     desc: Apply migrations
     cmds:

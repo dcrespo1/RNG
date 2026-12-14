@@ -126,6 +126,16 @@ export const lobbies = pgTable(
 		vetoPool: integer('veto_pool').array(),
 		/** Veto only: when the current step's timer runs out; null when no veto step is running. */
 		vetoDeadline: timestamp('veto_deadline', { withTimezone: true }),
+		/** Launch: the G5API server chosen, and how players reach it (cached from G5API at launch). */
+		serverId: integer('server_id'),
+		serverName: text('server_name'),
+		serverAddress: text('server_address'),
+		/** Launch: the match created in G5API (set as soon as G5API returns it). */
+		g5MatchId: integer('g5_match_id'),
+		/** Launch in progress since (a claim that expires, so a crash can't wedge the lobby). */
+		launchStartedAt: timestamp('launch_started_at', { withTimezone: true }),
+		/** The last launch failure, shown to the lobby until the next attempt. */
+		launchError: text('launch_error'),
 		/** Increments on every change: optimistic concurrency and client resync. */
 		version: integer('version').notNull().default(1),
 		...timestamps
@@ -238,4 +248,29 @@ export const vetoVotes = pgTable(
 		primaryKey({ columns: [t.lobbyId, t.stepIdx, t.steamId] }),
 		check('veto_votes_one_choice', sql`(${t.mapId} is null) <> (${t.side} is null)`)
 	]
+);
+
+/** G5API servers that site admins allow lobbies to use. Everything else about a server lives in G5API. */
+export const gameServers = pgTable('game_servers', {
+	g5ServerId: integer('g5_server_id').primaryKey(),
+	displayName: text('display_name').notNull(),
+	enabled: boolean('enabled').notNull().default(false),
+	...timestamps
+});
+
+/** Audit log of every G5API call made during a launch. */
+export const g5apiCalls = pgTable(
+	'g5api_calls',
+	{
+		id: serial('id').primaryKey(),
+		lobbyId: uuid('lobby_id').references(() => lobbies.id, { onDelete: 'cascade' }),
+		method: text('method').notNull(),
+		path: text('path').notNull(),
+		/** HTTP status, or null when the request never got an answer. */
+		status: integer('status'),
+		ms: integer('ms').notNull(),
+		error: text('error'),
+		...timestamps
+	},
+	(t) => [index('g5api_calls_lobby_idx').on(t.lobbyId)]
 );

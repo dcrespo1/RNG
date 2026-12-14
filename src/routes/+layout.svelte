@@ -26,6 +26,9 @@
 				<a href={resolve('/admin/maps')} class="text-sm text-neutral-400 hover:text-neutral-100">
 					Maps
 				</a>
+				<a href={resolve('/admin/servers')} class="text-sm text-neutral-400 hover:text-neutral-100">
+					Servers
+				</a>
 			{/if}
 			<div class="ml-auto flex items-center gap-3" data-testid="current-user">
 				<Avatar src={data.user.avatarUrl} name={data.user.personaName} size={28} />

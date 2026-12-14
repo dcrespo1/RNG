@@ -25,6 +25,12 @@ services:
       STEAM_API_KEY: ${STEAM_API_KEY:-}
       ADMIN_STEAM_IDS: ${ADMIN_STEAM_IDS:-}
       MAP_IMAGE_IMPORT: ${MAP_IMAGE_IMPORT:-on}
+      # G5API service account (see .env.example). With `--profile mock`, point G5API_URL at
+      # http://g5api-mock:4010 and use any user id / key.
+      G5API_URL: ${G5API_URL:-}
+      G5API_USER_ID: ${G5API_USER_ID:-}
+      G5API_API_KEY: ${G5API_API_KEY:-}
+      G5V_URL: ${G5V_URL:-}
     ports:
       - '3000:3000'
     depends_on:

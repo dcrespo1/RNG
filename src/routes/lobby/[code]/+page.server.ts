@@ -28,6 +28,8 @@ import {
 import { steamId64 } from '#lib/server/steam-id.js';
 import { SPECTATOR_SLOTS, TEAM_NAME_MAX, TEAM_SIZE } from '#lib/lobby/types.js';
 import { listMaps } from '#lib/server/maps/service.js';
+import { g5api, g5apiConfigured, g5vMatchUrl } from '#lib/server/g5api/index.js';
+import { launchLobby, launchServers, type LaunchServer } from '#lib/server/lobby/launch.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params, url }) => {
@@ -35,8 +37,27 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const lobby = await lobbyFromParam(params.code);
 	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
 	if (params.code !== lobby.code) redirect(308, `/lobby/${lobby.code}`);
-	return { lobby, me: me.steamId, mapPool: await listMaps(db) };
+	return {
+		lobby,
+		me: me.steamId,
+		mapPool: await listMaps(db),
+		launch: await launchInfo(lobby, me.steamId),
+		matchUrl: lobby.launch.matchId ? g5vMatchUrl(lobby.launch.matchId) : null
+	};
 };
+
+/** The lobby admin's launch screen: which servers can take the match right now. */
+async function launchInfo(lobby: { state: string; adminSteamId: string }, me: string) {
+	const none = { configured: g5apiConfigured(), servers: [] as LaunchServer[], error: null };
+	if (lobby.state !== 'ready' || lobby.adminSteamId !== me) return none;
+	const api = g5api();
+	if (!api) return none;
+	try {
+		return { ...none, servers: await launchServers(db, api) };
+	} catch (e) {
+		return { ...none, error: (e as Error).message };
+	}
+}
 
 const role = z.enum(['player', 'spectator']);
 const settings = z.object({
@@ -177,6 +198,17 @@ export const actions: Actions = {
 		if (!parsed.success) return lobbyFail('bad_choice');
 		const { step, ...choice } = parsed.data;
 		return done(await vetoChoose(db, lobbyId, me, step, choice));
+	},
+	launch: async ({ locals, params, request, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		const serverId = z.coerce
+			.number()
+			.int()
+			.min(0)
+			.safeParse((await request.formData()).get('serverId'));
+		if (!serverId.success) return lobbyFail('server_unavailable');
+		const res = await launchLobby(db, (onCall) => g5api({ onCall }), lobbyId, me, serverId.data);
+		return res.ok ? { ok: true } : lobbyFail(res.error, { error: res.message });
 	},
 	changeMaps: async ({ locals, params, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);

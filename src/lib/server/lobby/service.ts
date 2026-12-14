@@ -134,7 +134,14 @@ async function snapshot(db: Db | Tx, lobby: Lobby, now = new Date()): Promise<Lo
 		})),
 		teams: name(1) && name(2) ? { 1: name(1)!, 2: name(2)! } : null,
 		draft: draft ? { onTheClock: onTheClock(draft), firstPick: draft.firstPick } : null,
-		veto
+		veto,
+		launch: {
+			launching: launchClaimed(lobby, now),
+			error: lobby.launchError,
+			matchId: lobby.g5MatchId,
+			serverName: lobby.serverName,
+			serverAddress: lobby.serverAddress
+		}
 	};
 }
 
@@ -309,13 +316,14 @@ async function touch(tx: Tx, lobby: Lobby, patch: Partial<Lobby> = {}) {
 	await notify(tx, lobby.id, row.version);
 }
 
-type Mutation = { ok: true; patch?: Partial<Lobby> } | { ok: false; error: LobbyError };
+export type Mutation = { ok: true; patch?: Partial<Lobby> } | { ok: false; error: LobbyError };
+export type { Tx, Lobby, MemberRow };
 
 /**
  * Locks the lobby row for the rest of the transaction and runs `fn`. When `fn` succeeds, the
  * version is bumped and an event is queued; when it fails, nothing was written.
  */
-async function mutate(
+export async function mutate(
 	db: Db,
 	lobbyId: string,
 	fn: (tx: Tx, lobby: Lobby, members: MemberRow[]) => Mutation | Promise<Mutation>
@@ -350,12 +358,28 @@ async function clearTeams(tx: Tx, lobby: Lobby): Promise<Partial<Lobby>> {
 	};
 }
 
-/** Forgets chosen maps and any veto (log, votes, coin flip, frozen pool, timer). */
+/**
+ * Forgets chosen maps and any veto (log, votes, coin flip, frozen pool, timer), and any half-done
+ * launch: a match created for the old configuration must not be reused.
+ */
 async function clearMaps(tx: Tx, lobbyId: string): Promise<Partial<Lobby>> {
 	await tx.delete(vetoSteps).where(eq(vetoSteps.lobbyId, lobbyId));
 	await tx.delete(vetoVotes).where(eq(vetoVotes.lobbyId, lobbyId));
-	return { vetoTeamA: null, vetoPool: null, vetoDeadline: null };
+	return {
+		vetoTeamA: null,
+		vetoPool: null,
+		vetoDeadline: null,
+		g5MatchId: null,
+		launchError: null,
+		// Cancels a running launch: its writes only apply while its claim stands.
+		launchStartedAt: null
+	};
 }
+
+/** A launch claim expires, so a crash mid-launch can't wedge the lobby. */
+export const LAUNCH_CLAIM_MS = 2 * 60_000;
+export const launchClaimed = (lobby: Pick<Lobby, 'launchStartedAt'>, now = new Date()) =>
+	!!lobby.launchStartedAt && now.getTime() - lobby.launchStartedAt.getTime() < LAUNCH_CLAIM_MS;
 
 const teamsFormed = (members: MemberRow[]) => members.some((m) => m.team !== null);
 

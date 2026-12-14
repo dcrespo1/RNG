@@ -61,6 +61,18 @@ task dev          # http://localhost:5173
 First-time E2E setup: `npx playwright install --with-deps chromium`. On WSL/Linux without
 sudo for `--with-deps`, run `sudo npx playwright install-deps chromium` once.
 
+## G5API
+
+The app creates teams and matches in [G5API](https://github.com/phlexplexico/G5API) as one
+dedicated service account. Set `G5API_URL` (including its path prefix, e.g. `https://localhost/api`),
+`G5API_USER_ID` and `G5API_API_KEY` in `.env`, and optionally `G5V_URL` for match links. Make the
+account a G5API admin (or make your servers public) so it can see them, then enable the servers
+lobbies may use at **/admin/servers**.
+
+Without a real G5API, `task mock` runs a Prism mock generated from `g5api/openapi.yaml` on
+port 4010. `task g5:gen` regenerates the client types after the spec changes; CI fails when they
+drift (`task g5:check`).
+
 ## Health
 
 `GET /healthz` returns `200 {"status":"ok","db":"ok"}`, or `503` with the error when Postgres
@@ -80,6 +92,7 @@ src/lib/server/events/  Postgres LISTEN/NOTIFY → SSE fan-out
 src/lib/server/draft/   captain draft engine + random split (pure)
 src/lib/server/maps/    map pool, screenshots, fixed-map rules
 src/lib/server/veto/    map veto engine (pure, data-driven sequences)
+src/lib/server/g5api/   generated G5API types + the only client (task g5:gen)
 src/lib/server/health/  health check logic
 e2e/                    Playwright specs (sign in via the test-only Steam stub)
 tests/support/          test database + E2E seed helpers

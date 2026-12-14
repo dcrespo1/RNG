@@ -44,7 +44,12 @@ export type LobbyError =
 	| 'veto_step_over'
 	| 'not_veto_captain'
 	| 'map_unavailable'
-	| 'bad_choice';
+	| 'bad_choice'
+	| 'g5_not_configured'
+	| 'server_not_enabled'
+	| 'server_unavailable'
+	| 'launching'
+	| 'launch_failed';
 
 export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_found: 'No lobby with that code.',
@@ -90,7 +95,13 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 	veto_step_over: 'That step is already over.',
 	not_veto_captain: "Only your team's captain acts in the veto.",
 	map_unavailable: 'That map is already banned or picked.',
-	bad_choice: "That choice doesn't fit this step."
+	bad_choice: "That choice doesn't fit this step.",
+	g5_not_configured: 'G5API is not configured (G5API_URL, G5API_USER_ID, G5API_API_KEY).',
+	server_not_enabled:
+		'That server is not enabled for lobbies. A site admin can enable it under Servers.',
+	server_unavailable: 'That server is in use or no longer available in G5API. Pick another one.',
+	launching: 'A launch is already in progress.',
+	launch_failed: 'The launch failed.'
 };
 
 type Counts = { players: number; spectators: number };

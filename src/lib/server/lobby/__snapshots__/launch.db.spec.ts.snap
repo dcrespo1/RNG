@@ -1,0 +1,67 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`launch > creates two teams and one match; the payloads match the lobby; every call is logged 1`] = `
+[
+  null,
+  [
+    {
+      "auth_name": {
+        "76561198000000700": {
+          "captain": 1,
+          "coach": 0,
+          "name": "P0",
+        },
+        "76561198000000702": {
+          "captain": 0,
+          "coach": 0,
+          "name": "P2",
+        },
+      },
+      "name": "team_P0",
+      "public_team": 0,
+    },
+  ],
+  [
+    {
+      "auth_name": {
+        "76561198000000701": {
+          "captain": 1,
+          "coach": 0,
+          "name": "P1",
+        },
+        "76561198000000703": {
+          "captain": 0,
+          "coach": 0,
+          "name": "P3",
+        },
+      },
+      "name": "team_P1",
+      "public_team": 0,
+    },
+  ],
+  [
+    {
+      "enforce_teams": 1,
+      "game": "cs2",
+      "is_pug": true,
+      "map_sides": "knife,knife,knife",
+      "max_maps": 3,
+      "min_players_to_ready": 2,
+      "min_spectators_to_ready": 0,
+      "players_per_team": 2,
+      "private_match": 0,
+      "server_id": 7,
+      "side_type": "standard",
+      "skip_veto": 1,
+      "spectator_auths": {
+        "0": "76561198000000704;P4",
+      },
+      "team1_id": 100,
+      "team2_id": 101,
+      "title": "RNG CODE · Map {MAPNUMBER} of {MAXMAPS}",
+      "veto_mappool": "de_nuke de_ancient de_mirage",
+      "wingman": false,
+    },
+  ],
+]
+`;

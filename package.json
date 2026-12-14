@@ -21,7 +21,9 @@
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
 		"test:watch": "vitest",
-		"db:studio": "drizzle-kit studio"
+		"db:studio": "drizzle-kit studio",
+		"g5:gen": "openapi-typescript g5api/openapi.yaml -o src/lib/server/g5api/schema.d.ts && prettier --write src/lib/server/g5api/schema.d.ts",
+		"g5:check": "openapi-typescript g5api/openapi.yaml -o node_modules/.cache/g5api-schema.d.ts && prettier --with-node-modules --stdin-filepath src/lib/server/g5api/schema.d.ts < node_modules/.cache/g5api-schema.d.ts | diff -q - src/lib/server/g5api/schema.d.ts && echo 'G5API types match openapi.yaml'"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
@@ -37,6 +39,7 @@
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-svelte": "^3.24.1",
 		"globals": "^17.14.0",
+		"openapi-typescript": "^7.13.0",
 		"prettier": "^3.10.1",
 		"prettier-plugin-svelte": "^4.1.1",
 		"prettier-plugin-tailwindcss": "^0.8.1",
@@ -53,8 +56,14 @@
 	},
 	"dependencies": {
 		"drizzle-orm": "^0.45.4",
+		"openapi-fetch": "^0.17.0",
 		"postgres": "^4.3.0",
 		"sharp": "^0.35.6",
 		"zod": "^4.6.7"
+	},
+	"overrides": {
+		"openapi-typescript": {
+			"typescript": "$typescript"
+		}
 	}
 }
