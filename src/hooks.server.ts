@@ -48,9 +48,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 		const result = await validateSession(db, token);
 		if (result) {
 			event.locals.user = result.user;
-			if (result.renewedUntil) setSessionCookie(event.cookies, token, result.renewedUntil);
+			if (result.renewedUntil) setSessionCookie(event.cookies, event.url, token, result.renewedUntil);
 		} else {
-			clearSessionCookie(event.cookies);
+			clearSessionCookie(event.cookies, event.url);
 		}
 	}
 	return resolve(event);

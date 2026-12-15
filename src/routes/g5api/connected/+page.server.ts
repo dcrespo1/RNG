@@ -8,7 +8,7 @@ import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 	const me = requireUser(locals, url);
-	const next = takeNext(cookies);
+	const next = takeNext(cookies, url);
 	const conn = await g5Connection(cookies, me.steamId);
 	if (conn.status === 'connected') redirect(303, next);
 	return {

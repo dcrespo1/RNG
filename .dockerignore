@@ -1,10 +1,12 @@
 node_modules
 .svelte-kit
 build
-.env
 .env.*
 !.env.example
 test-results
 playwright-report
 .git
 stack
+.env*
+Dockerfile
+*.log

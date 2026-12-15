@@ -3,18 +3,28 @@ import { SESSION_COOKIE, SESSION_TTL_MS, type SessionUser } from './sessions';
 
 export { SESSION_COOKIE, type SessionUser } from './sessions';
 
-export function setSessionCookie(cookies: Cookies, token: string, expiresAt: Date) {
+/**
+ * Secure only when the request arrived over HTTPS (adapter-node derives the URL from ORIGIN).
+ * SvelteKit's default marks cookies Secure on every host but localhost, so a plain-HTTP LAN
+ * deployment (http://rng.lan) would have every cookie rejected by the browser.
+ */
+export function isSecure(url: URL): boolean {
+	return url.protocol === 'https:';
+}
+
+export function setSessionCookie(cookies: Cookies, url: URL, token: string, expiresAt: Date) {
 	cookies.set(SESSION_COOKIE, token, {
 		path: '/',
 		httpOnly: true,
 		sameSite: 'lax',
+		secure: isSecure(url),
 		expires: expiresAt,
 		maxAge: Math.floor(SESSION_TTL_MS / 1000)
 	});
 }
 
-export function clearSessionCookie(cookies: Cookies) {
-	cookies.delete(SESSION_COOKIE, { path: '/' });
+export function clearSessionCookie(cookies: Cookies, url: URL) {
+	cookies.delete(SESSION_COOKIE, { path: '/', secure: isSecure(url) });
 }
 
 /** Only same-site paths, so `next` can't be used as an open redirect. */

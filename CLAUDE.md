@@ -275,6 +275,7 @@ Launch rules chosen in M6
 • The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).
 • error() thrown in a +server.ts endpoint renders the bare fallback page, not +error.svelte. Routes that must show a styled error page (auth callback, test stub) are page routes with a +page.server.ts load.
 • Hook types (Handle, ServerInit) come from '@sveltejs/kit/hooks', not '@sveltejs/kit'.
+• cookies.set/delete default to Secure on every host but localhost. RNG passes secure: isSecure(url) (auth/index.ts), true only over https, so a plain-HTTP LAN deployment (PUBLIC_URL=http://<lan name>) keeps working; the spec's Secure flag applies whenever PUBLIC_URL is https.
 • redirect() to another origin throws unless allowed: redirect(303, url, { external: ['https://steamcommunity.com'] }).
 • ESLint enforces resolve() from '$app/paths' for internal hrefs.
 • Optional env vars must map '' to undefined: compose passes `VAR=` as an empty string.

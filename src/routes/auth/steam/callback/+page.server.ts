@@ -20,6 +20,6 @@ export const load: PageServerLoad = async ({ url, cookies, fetch }) => {
 	const session = await completeLogin(db, result.steamId, profile);
 	if (!session) error(403, { message: 'not on the list' });
 
-	setSessionCookie(cookies, session.token, session.expiresAt);
+	setSessionCookie(cookies, url, session.token, session.expiresAt);
 	redirect(303, safeNext(url.searchParams.get('next')));
 };

@@ -9,6 +9,6 @@ export const load: PageServerLoad = ({ locals, url, cookies }) => {
 	requireUser(locals, url);
 	const login = g5LoginUrl();
 	if (!login) error(503, 'G5API is not configured.');
-	rememberNext(cookies, url.searchParams.get('next'), url.protocol === 'https:');
+	rememberNext(cookies, url.searchParams.get('next'), url);
 	redirect(303, login, { external: [new URL(login).origin] });
 };
