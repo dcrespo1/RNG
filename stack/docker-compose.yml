@@ -3,6 +3,8 @@
 # member's G5API session cookie, and the browser only sends that cookie to RNG when both live on
 # the same host. G5V is not used.
 #
+# Full setup guide: stack/README.md.
+#
 #   cp stack/.env.example stack/.env   # then fill it in (see the comments there)
 #   docker compose -f stack/docker-compose.yml up -d --build
 #

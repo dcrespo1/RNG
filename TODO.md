@@ -94,8 +94,9 @@ players on its own).
       lobby history.
 - [ ] Decide whether the app should reach GitHub at boot for map images (`MAP_IMAGE_IMPORT`) in
       production, or whether images should be imported once and the import turned off.
-- [ ] Update the README: production setup, G5API's `CLIENTHOME` and same-hostname requirement, connecting to G5API, registering and enabling servers, and
-      the TLS/CA notes.
+- [x] Setup guide: `stack/README.md` (2026-12-15) covers configuration, `PUBLIC_URL`
+      reachability, MatchZy servers, connecting to G5API, registering servers, SWAG/TLS,
+      backups and troubleshooting. Re-check it after the first real launch and the SWAG test.
 
 ## Decisions to confirm (built with a default)
 

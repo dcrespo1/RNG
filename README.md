@@ -88,6 +88,9 @@ drift (`task g5:check`).
 
 ## Full stack (RNG + G5API)
 
+**Setup guide: [stack/README.md](stack/README.md)** (configuration, CS2 servers with MatchZy,
+connecting to G5API, registering servers, SWAG/TLS, backups, troubleshooting).
+
 `stack/docker-compose.yml` runs everything on one hostname: RNG and Postgres, G5API with
 MariaDB and Redis, and a reverse proxy serving RNG at `/` and G5API at `/api`.
 
