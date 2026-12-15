@@ -60,3 +60,14 @@ export async function lobbyWith(
 	await expect(admin.getByText(`Players ${size * 2}/${size * 2}`)).toBeVisible();
 	return { admin, code, pages };
 }
+
+/**
+ * "Connect to G5API" through the mock's fake Steam sign-in (scripts/g5api-mock.ts), as `steamId`
+ * (defaults to the member's own). Starts and ends on the current page.
+ */
+export async function connectG5(page: Page, steamId: string) {
+	await page.getByRole('link', { name: 'Connect to G5API' }).click();
+	await expect(page.getByRole('heading', { name: 'Mock G5API sign-in' })).toBeVisible();
+	await page.getByLabel('SteamID64').fill(steamId);
+	await page.getByRole('button', { name: 'Sign in to G5API' }).click();
+}

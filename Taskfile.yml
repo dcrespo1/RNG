@@ -65,7 +65,7 @@ tasks:
       - npm run g5:check
 
   mock:
-    desc: Run the mock G5API (Prism, from the spec) on http://localhost:4010
+    desc: Run the mock G5API (fake Steam sign-in + Prism, from the spec) on http://localhost:4010
     cmds:
       - docker compose --profile mock up g5api-mock
 

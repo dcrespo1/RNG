@@ -267,7 +267,7 @@ Launch rules chosen in M6
 • Types: task g5:gen writes schema.d.ts (committed, ESLint-ignored); task g5:check (in CI) fails when it drifts from openapi.yaml. openapi-typescript 7 declares a TS 5 peer; package.json overrides it for that package only.
 • Site admins enable servers on /admin/servers (table game_servers, the one table beyond the spec's nine). The launch screen offers servers G5API lists under /servers/available that are enabled here. Visibility vs. use (checked in G5API source 2026-12-14): a G5API admin sees every server in /servers/available, but POST /matches on a non-public server requires the server's owner or a super admin (403 "User does not own this server").
 • Launch (lobby/launch.ts): claim (lobbies.launch_started_at, expires after 2 min, doubles as a fencing token) → GET /servers/available → POST /teams ×2 (or PUT on retry) → POST /matches with skip_veto 1, veto_mappool in play order, map_sides (team1_ct/team1_t/knife), players_per_team, spectator_auths, is_pug, wingman → launched. Team and match ids are stored the moment G5API returns them, so retries reuse them; a stored match id skips straight to "launched". Failures after the claim are stored in lobbies.launch_error and shown to everyone; the lobby stays ready. Reset or "Change maps" drops the claim and any match id, and the running launch then stops.
-• Launched lobbies show the match id, `connect ip:port` and a G5V link (G5V_URL + /match/<id>). To be removed in M7: G5V is not used (see Overview).
+• Launched lobbies show the match id and `connect ip:port`. (The G5V link and G5V_URL were removed in M7: G5V is not used.)
 • E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the auth (user-api header today, the G5API cookie after M7) against the spec. Failure injection is covered in launch.db.spec.ts.
 
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
@@ -281,13 +281,12 @@ Launch rules chosen in M6
 • Tests use a separate database (TEST_DATABASE_URL, name must end in _test), created and migrated on demand. DB-touching code takes a Db argument (src/lib/server/db/client.ts) so tests can pass the test DB; only routes/hooks import the app's db.
 • E2E: Playwright runs tests/support/prepare-e2e-db.ts (Node type stripping) before the preview server, then NODE_ENV=test only for preview. Never pkill -f a pattern that appears in your own shell command.
 
-Local G5API instance (probed 2026-12-13, read-only)
-• G5API is served under https://localhost/api (G5V currently sits at https://localhost/ on this box but is not used; RNG is meant to take that place) (Caddy, TLS from Caddy's local CA). So G5API_URL=https://localhost/api.
-• /api/api-docs/openapi.yaml is semantically identical to g5api/openapi.yaml (v2.3.1.1). g5api/ is in .prettierignore so the copy stays byte-identical.
-• Unauthenticated calls to protected endpoints return 302 to /auth/steam (without the /api prefix). The client must use redirect: 'manual' and treat a 302 as an auth failure, not follow it.
-• Auth: M6 code still sends a service-account user-api header (G5API_USER_ID + G5API_API_KEY). M7 replaces it with session-cookie forwarding; see "G5API auth" below.
-• Map pool on the instance: inferno, ancient, mirage, nuke, anubis, dust2, vertigo (all enabled). No public servers registered yet.
-• From inside docker, "localhost" is the container itself: reaching this instance needs host.docker.internal (or the host network) plus NODE_EXTRA_CA_CERTS pointing at Caddy's root CA.
+Full stack (stack/, 2026-12-14)
+• stack/docker-compose.yml (project name rng-stack) runs the whole thing: rng (built from the repo), postgres, g5api (ghcr.io/phlexplexico/g5api:2.3.1.1, pinned to the spec version; bump both together), mariadb (yobasystems/alpine-mariadb, as G5API's own compose), redis, and a proxy. Secrets come from stack/.env (git-ignored; stack/.env.example documents them). Nothing but the proxy publishes a port.
+• Locally the proxy is nginx on http://localhost:8080 (stack/nginx/default.conf). Not port 80: Steam's Akamai edge answers 403 "Access Denied" to any OpenID login whose realm is bare http://localhost, 127.0.0.1 or https://localhost (checked 2026-12-15; :8080, rng.localhost and http://localhost/api pass). Routing: / → rng:3000 (unbuffered, for SSE), /api/ → g5api:3301/ (prefix stripped). A SWAG block (Let's Encrypt) is commented out in the compose file, with stack/swag/default.conf holding the same routing plus TLS. Caddy is no longer used. G5V is not part of the stack.
+• RNG's server reaches G5API at http://g5api:3301 (G5API_URL); browsers use PUBLIC_URL/api (G5API_PUBLIC_URL). G5API's CLIENTHOME is PUBLIC_URL/g5api/connected, APIURL is PUBLIC_URL/api. LOCALLOGINS=false (local register lets anyone claim any SteamID64).
+• G5API runs its DB migrations at start and exits if MariaDB isn't up; the mariadb healthcheck gates it.
+• G5API facts (checked against the old Caddy instance, 2026-12-13/14): unauthenticated protected calls return 302 to /auth/steam (without the /api prefix), so the client uses redirect: 'manual'. /isloggedin with no session returns false and sets G5API=s%3A…; Path=/; HttpOnly, no Domain. g5api/openapi.yaml came from that instance's /api-docs/openapi.yaml (v2.3.1.1); g5api/ is in .prettierignore so the copy stays byte-identical. The published image may not serve /api-docs/openapi.yaml.
 
 G5API auth (decided 2026-12-14, to be built in M7)
 Findings from the G5API source (~/repos/G5API):
@@ -306,3 +305,10 @@ How RNG uses it:
 • Any allow-listed member can create a lobby and launch. The member who presses Launch is the G5API owner of the teams and the match. Retries (by them or a later lobby admin) reuse stored team/match ids as before; an expired session mid-launch leaves the lobby in ready with "Connect to G5API".
 • Game servers are registered in G5API as public (public_server 1), so every member can launch on them; site admins still choose which ones RNG offers on /admin/servers.
 • Removed in M7: G5API_USER_ID, G5API_API_KEY, the user-api header in the client, and G5V_URL.
+
+Built (M7, 2026-12-14):
+• client.ts sends `cookie: G5API=<encodeURIComponent(session)>` and offers whoami() (GET /isloggedin: false → null). A 3xx means the session expired: "Connect to G5API again". connection.ts (env-free, unit-tested) turns a session into unconfigured/disconnected/mismatch/unreachable/connected; index.ts reads the cookie (g5Connection) and builds clients (g5api(session)).
+• Env: G5API_URL (server-side) and G5API_PUBLIC_URL (browser-side, for /auth/steam and /logout; defaults to G5API_URL). They differ when RNG runs in docker, and in production if RNG's server uses G5API's internal address.
+• /g5api/connect?next=… (members only) stores next in the rng_g5_next cookie (10 min) and redirects to G5API's /auth/steam. /g5api/connected is G5API's CLIENTHOME: connected → back to next; otherwise a page explaining why (wrong Steam account with a G5API sign-out link, no session, unreachable).
+• The launch screen (lobby admin, ready) and /admin/servers show the G5Connect component and only call G5API once connected. The launch action re-checks the connection (g5_not_connected) before launchLobby.
+• Mock: scripts/g5api-mock.ts (Node type stripping, no deps) fakes /auth/steam (a form asking for a SteamID64, sets G5API=mock.<id>), /logout and /isloggedin, and proxies everything else to Prism. Compose: g5api-mock (node:24-alpine, port 4010) + g5api-prism (internal). E2E: Prism on 4012, the mock on 4011, CLIENT_HOME = the preview's /g5api/connected. The cookie reaches RNG because cookies ignore ports.

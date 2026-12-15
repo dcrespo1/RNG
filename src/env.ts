@@ -48,21 +48,12 @@ export const variables = defineEnvVars({
 	},
 	G5API_URL: {
 		description:
-			'G5API base URL including its path prefix, e.g. https://localhost/api (or http://localhost:4010 for the mock). Unset: launching is disabled.',
+			"G5API base URL as RNG's server reaches it, including its path prefix, e.g. https://localhost/api (or the mock, http://localhost:4010). Unset: launching is disabled. RNG holds no G5API credentials: it forwards the acting member's own G5API session cookie.",
 		schema: optionalString.pipe(z.url({ protocol: /^https?$/ }).optional())
 	},
-	G5API_USER_ID: {
+	G5API_PUBLIC_URL: {
 		description:
-			'G5API user id of the dedicated service account (the part before ":" in user-api).',
-		schema: optionalString.pipe(z.string().regex(/^\d+$/).optional())
-	},
-	G5API_API_KEY: {
-		description: "The service account's G5API key (PUT /users with new_api: true). Secret.",
-		schema: optionalString
-	},
-	G5V_URL: {
-		description:
-			'G5V front end base URL, for "view match" links, e.g. https://localhost. Optional.',
+			'G5API base URL as browsers reach it, for the Steam sign-in redirect ("Connect to G5API"), e.g. https://rng.example.com/api. Must be on the same hostname as RNG so the G5API cookie reaches RNG. Defaults to G5API_URL.',
 		schema: optionalString.pipe(z.url({ protocol: /^https?$/ }).optional())
 	},
 	NODE_ENV: {

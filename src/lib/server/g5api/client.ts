@@ -5,6 +5,7 @@ import type { components, paths } from './schema';
 
 type Schemas = components['schemas'];
 export type G5Server = Schemas['Server'];
+export type G5SessionUser = Schemas['SessionUser'];
 export type G5TeamInput = Schemas['TeamInput'];
 export type G5MatchInput = Schemas['MatchInput'] &
 	Required<Pick<Schemas['MatchInput'], 'team1_id' | 'team2_id' | 'max_maps'>>;
@@ -12,10 +13,15 @@ export type G5MatchInput = Schemas['MatchInput'] &
 export type G5Config = {
 	/** Base URL including any path prefix, e.g. https://g5.example.com/api */
 	baseUrl: string;
-	/** The service account: sent as the `user-api: <user_id>:<api_key>` header. */
-	userId: string;
-	apiKey: string;
+	/**
+	 * The acting member's own G5API session: the value of their `G5API` cookie, forwarded from
+	 * their request. Never stored or logged.
+	 */
+	session: string;
 };
+
+/** G5API's passport session cookie (securitySchemes.sessionCookie). */
+export const G5_SESSION_COOKIE = 'G5API';
 
 /** One request, as written to g5api_calls. Never contains credentials. */
 export type G5Call = {
@@ -62,7 +68,7 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 	const timeoutMs = opts.timeoutMs ?? 15_000;
 	const client = createClient<paths>({
 		baseUrl: config.baseUrl.replace(/\/+$/, ''),
-		headers: { 'user-api': `${config.userId}:${config.apiKey}` },
+		headers: { cookie: `${G5_SESSION_COOKIE}=${encodeURIComponent(config.session)}` },
 		// Unauthenticated calls get a 302 to /auth/steam: report it, never follow it.
 		redirect: 'manual',
 		fetch: (req: Request) => fetchFn(req, { signal: AbortSignal.timeout(timeoutMs) })
@@ -98,8 +104,7 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 		}
 		const status = res.response.status;
 		if (status >= 300 && status < 400) {
-			const message =
-				'G5API rejected the service account (redirected to login). Check G5API_USER_ID and G5API_API_KEY.';
+			const message = 'Your G5API sign-in has expired. Connect to G5API again, then retry.';
 			await log(status, message);
 			throw new G5ApiError(message, 'auth', status);
 		}
@@ -125,10 +130,26 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 	};
 
 	return {
-		/** Every server the service account can see (all of them when it is a G5API admin). */
+		/** The G5API user behind the session, or null when the session is missing or expired. */
+		whoami: () =>
+			call(
+				'GET',
+				'/isloggedin',
+				() => client.GET('/isloggedin'),
+				(data): { user: G5SessionUser | null } | undefined =>
+					data === false
+						? { user: null }
+						: data &&
+							  typeof data === 'object' &&
+							  typeof (data as G5SessionUser).steam_id === 'string'
+							? { user: data }
+							: undefined
+			).then((r) => r.user),
+
+		/** Every server this user can see (public ones and their own; all for G5API admins). */
 		listServers: () => call('GET', '/servers', () => client.GET('/servers'), serverList),
 
-		/** Servers not in use that the service account may use for a new match. */
+		/** Servers not in use that this user may use for a new match. */
 		listAvailableServers: () =>
 			call('GET', '/servers/available', () => client.GET('/servers/available'), serverList),
 

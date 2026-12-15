@@ -2,18 +2,20 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { db } from '#lib/server/db/index.js';
 import { requireAdmin } from '#lib/server/auth/index.js';
-import { g5api } from '#lib/server/g5api/index.js';
+import { connectionView, g5api, g5Connection } from '#lib/server/g5api/index.js';
 import { adminServers, setServerEnabled, type AdminServer } from '#lib/server/lobby/launch.js';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals }) => {
-	requireAdmin(locals);
-	const api = g5api();
-	if (!api) return { configured: false, servers: [] as AdminServer[], error: null };
+export const load: PageServerLoad = async ({ locals, cookies }) => {
+	const me = requireAdmin(locals);
+	// Listed as the site admin's own G5API account (their forwarded session).
+	const conn = await g5Connection(cookies, me.steamId);
+	const none = { connection: connectionView(conn), servers: [] as AdminServer[], error: null };
+	if (conn.status !== 'connected') return none;
 	try {
-		return { configured: true, servers: await adminServers(db, api), error: null };
+		return { ...none, servers: await adminServers(db, g5api(conn.session)!) };
 	} catch (e) {
-		return { configured: true, servers: [] as AdminServer[], error: (e as Error).message };
+		return { ...none, error: (e as Error).message };
 	}
 };
 

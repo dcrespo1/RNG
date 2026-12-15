@@ -36,18 +36,18 @@ Spec acceptance checks:
 
 ### Connect to the real G5API
 
-- [ ] Switch the client from the `user-api` header to forwarding the `G5API` cookie. Remove
+- [x] Switch the client from the `user-api` header to forwarding the `G5API` cookie. Remove
       `G5API_USER_ID` / `G5API_API_KEY` (env, compose, `.env.example`, README, tests). Make sure
       `g5api_calls` never records the cookie.
-- [ ] "Connect to G5API" flow: `GET /isloggedin` check, redirect to `/api/auth/steam`, a
+- [x] "Connect to G5API" flow: `GET /isloggedin` check, redirect to `/api/auth/steam`, a
       CLIENTHOME landing page in RNG that returns the member to where they were, and a SteamID
       match check.
-- [ ] Set G5API's `CLIENTHOME` to that RNG page, and serve RNG at `https://localhost/` in place
-      of G5V so both share the hostname.
-- [ ] Mock/E2E: Prism and the fake fetch accept the `G5API` cookie (`sessionCookie` scheme);
+- [x] Set G5API's `CLIENTHOME` to that RNG page, and serve RNG and G5API on one hostname. Done
+      in the full stack (`stack/`, nginx on http://localhost:8080).
+- [x] Mock/E2E: Prism and the fake fetch accept the `G5API` cookie (`sessionCookie` scheme);
       cover "not connected", "wrong Steam account" and "session expired mid-launch".
-- [ ] Let the app container reach the Caddy-hosted instance: `host.docker.internal` (or host
-      networking) plus `NODE_EXTRA_CA_CERTS` pointing at Caddy's local root CA.
+- [x] Let the app container reach G5API: in the full stack it uses `http://g5api:3301` on the
+      compose network (Caddy and its CA are gone).
 - [ ] Make a read-only check with a real forwarded cookie (`GET /isloggedin`,
       `GET /servers/available`). Cookie auth has only been checked in the G5API source so far.
 - [ ] Register at least one CS2 server in G5API (there were none when the instance was checked),
@@ -65,7 +65,7 @@ Spec acceptance checks:
 - [ ] `players_per_team` / `min_players_to_ready` work for 2v2–5v5, and Wingman matches load in
       Wingman mode.
 - [ ] Spectators from `spectator_auths` can join as spectators.
-- [ ] Remove the G5V match link and `G5V_URL` (env, compose, `.env.example`, README, lobby page,
+- [x] Remove the G5V match link and `G5V_URL` (env, compose, `.env.example`, README, lobby page,
       admin servers page, E2E). G5V is not used.
 - [ ] The connect info is enough to join. The launch screen shows `connect ip:port` only;
       G5API's server list doesn't include a server password, so a passworded server needs
@@ -73,8 +73,12 @@ Spec acceptance checks:
 
 ### Production hardening
 
-- [ ] Write a production compose file: app + Postgres behind the reverse proxy with TLS, no
-      published Postgres port, `ORIGIN` set to the public https URL, restart policies.
+- [~] Write a production compose file: app + Postgres behind the reverse proxy with TLS, no
+  published Postgres port, `ORIGIN` set to the public https URL, restart policies.
+  `stack/docker-compose.yml` has all of it with nginx on http://localhost:8080; switching to SWAG
+  (commented out) needs a domain and a test run.
+- [ ] Lock down `/api` in the proxy to the paths browsers and game servers need (see "Public
+      servers are open to any Steam account"). Needs the plugin decision (MatchZy or Get5).
 - [ ] Secrets only from env: `STEAM_API_KEY` and a strong Postgres password
       (dev uses `pug`/`pug`).
 - [ ] Confirm the session cookie is `Secure` behind the proxy. SvelteKit sets it by default

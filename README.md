@@ -63,15 +63,38 @@ sudo for `--with-deps`, run `sudo npx playwright install-deps chromium` once.
 
 ## G5API
 
-The app creates teams and matches in [G5API](https://github.com/phlexplexico/G5API) as one
-dedicated service account. Set `G5API_URL` (including its path prefix, e.g. `https://localhost/api`),
-`G5API_USER_ID` and `G5API_API_KEY` in `.env`, and optionally `G5V_URL` for match links. Make the
-account a G5API admin (or make your servers public) so it can see them, then enable the servers
-lobbies may use at **/admin/servers**.
+The app creates teams and matches in [G5API](https://github.com/phlexplexico/G5API). RNG replaces
+G5V (G5API's usual front end), which is not used at all.
 
-Without a real G5API, `task mock` runs a Prism mock generated from `g5api/openapi.yaml` on
-port 4010. `task g5:gen` regenerates the client types after the spec changes; CI fails when they
+RNG holds no G5API credentials. Calls to G5API run as the member who triggers them: on the launch
+screen (and /admin/servers) a member clicks **Connect to G5API**, signs into G5API through Steam,
+and RNG forwards their G5API session cookie on its server-side calls. The session lasts a day.
+
+- Serve RNG and G5API on the same hostname, G5API under a path (RNG at `https://host/`, G5API at
+  `https://host/api`), so the browser sends G5API's cookie to RNG.
+- Set G5API's `CLIENTHOME` to `https://host/g5api/connected`. G5API returns there after sign-in.
+- Set `G5API_URL` (how RNG's server reaches G5API, including the path prefix) and, if browsers
+  reach it differently, `G5API_PUBLIC_URL`.
+- Mark the game servers public in G5API, so every member can launch on them, then enable the
+  ones lobbies may use at **/admin/servers**.
+
+Without a real G5API, `task mock` runs a mock on port 4010: a fake G5API Steam sign-in
+(`scripts/g5api-mock.ts`, it asks which SteamID64 to be) in front of Prism, generated from
+`g5api/openapi.yaml`. `task g5:gen` regenerates the client types after the spec changes; CI fails when they
 drift (`task g5:check`).
+
+## Full stack (RNG + G5API)
+
+`stack/docker-compose.yml` runs everything on one hostname: RNG and Postgres, G5API with
+MariaDB and Redis, and a reverse proxy serving RNG at `/` and G5API at `/api`.
+
+```sh
+cp stack/.env.example stack/.env    # fill in; secrets: openssl rand -hex 16
+docker compose -f stack/docker-compose.yml up -d --build
+```
+
+Locally the proxy is nginx on http://localhost:8080 (Steam rejects a bare http://localhost sign-in realm). For a real domain with Let's Encrypt, switch to
+the commented-out SWAG service in the same file (`stack/swag/default.conf` has the routing).
 
 ## Health
 

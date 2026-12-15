@@ -63,7 +63,7 @@ function fakeG5(faults: Fault[] = [], hooks: { beforeMatch?: () => Promise<void>
 			method: req.method,
 			path,
 			body: text ? JSON.parse(text) : null,
-			auth: req.headers.get('user-api')
+			auth: req.headers.get('cookie')
 		});
 		const nth = seen.filter((x) => `${x.method} ${x.path}` === key).length;
 		const fault = faults.find((f) => f.at === key && !f.done && (f.nth ?? 1) === nth);
@@ -112,7 +112,7 @@ function fakeG5(faults: Fault[] = [], hooks: { beforeMatch?: () => Promise<void>
 		return Response.json({ message: 'not found' }, { status: 404 });
 	}) as unknown as typeof fetch;
 	const factory: ApiFactory = (onCall: (c: G5Call) => Promise<void>) =>
-		createG5Api({ baseUrl: BASE, userId: '5', apiKey: 'sekrit' }, { fetch: fetchFn, onCall });
+		createG5Api({ baseUrl: BASE, session: 's:sekrit.sig/+=' }, { fetch: fetchFn, onCall });
 	const count = (key: string) => seen.filter((s) => `${s.method} ${s.path}` === key).length;
 	return { seen, factory, count };
 }
@@ -156,7 +156,8 @@ describe('launch', () => {
 			'POST /teams',
 			'POST /matches'
 		]);
-		expect(g5.seen.every((s) => s.auth === '5:sekrit')).toBe(true);
+		// The member's own G5API session cookie, URL-encoded the way express-session sets it.
+		expect(g5.seen.every((s) => s.auth === 'G5API=s%3Asekrit.sig%2F%2B%3D')).toBe(true);
 		const { code } = await snap(id);
 		// The join code is random: normalise it so the snapshot is stable.
 		expect(
@@ -208,7 +209,7 @@ describe('launch', () => {
 			expect(s.launch.launching).toBe(false);
 			expect(s.launch.error).toBeTruthy();
 			if (!first.ok) expect(s.launch.error).toBe(first.message);
-			if (fault.status === 302) expect(s.launch.error).toContain('G5API_API_KEY');
+			if (fault.status === 302) expect(s.launch.error).toContain('Connect to G5API again');
 			expect((await calls(id)).some((c) => c.error)).toBe(true);
 
 			ok(await launchLobby(db, g5.factory, id, ADMIN, SERVER));

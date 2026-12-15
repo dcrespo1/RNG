@@ -179,7 +179,7 @@ export type AdminServer = LaunchServer & {
 
 const flag = (v: unknown) => v === 1 || v === true;
 
-/** For /admin/servers: every server the service account sees, plus whether lobbies may use it. */
+/** For /admin/servers: every server the site admin's G5API account sees, plus whether lobbies may use it. */
 export async function adminServers(db: Db, api: G5Api): Promise<AdminServer[]> {
 	const [all, known] = await Promise.all([api.listServers(), db.select().from(gameServers)]);
 	const byId = new Map(known.map((k) => [k.g5ServerId, k]));

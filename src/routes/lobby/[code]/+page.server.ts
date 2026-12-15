@@ -28,11 +28,16 @@ import {
 import { steamId64 } from '#lib/server/steam-id.js';
 import { SPECTATOR_SLOTS, TEAM_NAME_MAX, TEAM_SIZE } from '#lib/lobby/types.js';
 import { listMaps } from '#lib/server/maps/service.js';
-import { g5api, g5apiConfigured, g5vMatchUrl } from '#lib/server/g5api/index.js';
+import {
+	connectionView,
+	g5api,
+	g5Connection,
+	type G5ConnectionView
+} from '#lib/server/g5api/index.js';
 import { launchLobby, launchServers, type LaunchServer } from '#lib/server/lobby/launch.js';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals, params, url }) => {
+export const load: PageServerLoad = async ({ locals, params, url, cookies }) => {
 	const me = requireUser(locals, url);
 	const lobby = await lobbyFromParam(params.code);
 	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
@@ -41,21 +46,32 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		lobby,
 		me: me.steamId,
 		mapPool: await listMaps(db),
-		launch: await launchInfo(lobby, me.steamId),
-		matchUrl: lobby.launch.matchId ? g5vMatchUrl(lobby.launch.matchId) : null
+		launch: await launchInfo(lobby, me.steamId, cookies)
 	};
 };
 
-/** The lobby admin's launch screen: which servers can take the match right now. */
-async function launchInfo(lobby: { state: string; adminSteamId: string }, me: string) {
-	const none = { configured: g5apiConfigured(), servers: [] as LaunchServer[], error: null };
+/**
+ * The lobby admin's launch screen: their G5API connection (launching runs as their own G5API
+ * account) and which servers can take the match right now.
+ */
+async function launchInfo(
+	lobby: { state: string; adminSteamId: string },
+	me: string,
+	cookies: import('@sveltejs/kit').Cookies
+) {
+	const none = {
+		connection: null as G5ConnectionView | null,
+		servers: [] as LaunchServer[],
+		error: null as string | null
+	};
 	if (lobby.state !== 'ready' || lobby.adminSteamId !== me) return none;
-	const api = g5api();
-	if (!api) return none;
+	const conn = await g5Connection(cookies, me);
+	const connection = connectionView(conn);
+	if (conn.status !== 'connected') return { ...none, connection };
 	try {
-		return { ...none, servers: await launchServers(db, api) };
+		return { ...none, connection, servers: await launchServers(db, g5api(conn.session)!) };
 	} catch (e) {
-		return { ...none, error: (e as Error).message };
+		return { ...none, connection, error: (e as Error).message };
 	}
 }
 
@@ -199,7 +215,7 @@ export const actions: Actions = {
 		const { step, ...choice } = parsed.data;
 		return done(await vetoChoose(db, lobbyId, me, step, choice));
 	},
-	launch: async ({ locals, params, request, url }) => {
+	launch: async ({ locals, params, request, url, cookies }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);
 		const serverId = z.coerce
 			.number()
@@ -207,7 +223,17 @@ export const actions: Actions = {
 			.min(0)
 			.safeParse((await request.formData()).get('serverId'));
 		if (!serverId.success) return lobbyFail('server_unavailable');
-		const res = await launchLobby(db, (onCall) => g5api({ onCall }), lobbyId, me, serverId.data);
+		// Launching acts as the lobby admin's own G5API account (their forwarded session).
+		const conn = await g5Connection(cookies, me);
+		if (conn.status === 'unconfigured') return lobbyFail('g5_not_configured');
+		if (conn.status !== 'connected') return lobbyFail('g5_not_connected');
+		const res = await launchLobby(
+			db,
+			(onCall) => g5api(conn.session, { onCall }),
+			lobbyId,
+			me,
+			serverId.data
+		);
 		return res.ok ? { ok: true } : lobbyFail(res.error, { error: res.message });
 	},
 	changeMaps: async ({ locals, params, url }) => {

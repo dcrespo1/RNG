@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Avatar from '#lib/components/Avatar.svelte';
+	import G5Connect from '#lib/components/G5Connect.svelte';
 	import PlayerRow from '#lib/components/lobby/PlayerRow.svelte';
 	import MapCard from '#lib/components/MapCard.svelte';
 	import VetoBoard from '#lib/components/lobby/VetoBoard.svelte';
@@ -511,19 +512,6 @@
 						</button>
 					</div>
 				{/if}
-				{#if data.matchUrl}
-					<!-- External G5V link: resolve() is only for this app's own routes. -->
-					<!-- eslint-disable svelte/no-navigation-without-resolve -->
-					<a
-						href={data.matchUrl}
-						target="_blank"
-						rel="noreferrer"
-						class="text-sm text-emerald-300 underline"
-					>
-						View the match in G5V
-					</a>
-					<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				{/if}
 			{:else}
 				<h2 class="text-lg font-semibold">Launch</h2>
 				{#if lobby.launch.launching}
@@ -541,10 +529,11 @@
 					</p>
 				{/if}
 				{#if amAdmin}
-					{#if !data.launch.configured}
-						<p class="rounded-md bg-amber-950 px-4 py-2 text-sm text-amber-200">
-							G5API isn't configured on this server (G5API_URL, G5API_USER_ID, G5API_API_KEY).
-						</p>
+					{#if data.launch.connection}
+						<G5Connect connection={data.launch.connection} />
+					{/if}
+					{#if data.launch.connection?.status !== 'connected'}
+						<!-- Nothing to choose until the lobby admin is connected to G5API. -->
 					{:else if data.launch.error}
 						<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 							Couldn't load servers from G5API: {data.launch.error}

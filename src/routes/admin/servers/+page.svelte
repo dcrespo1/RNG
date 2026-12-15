@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import G5Connect from '#lib/components/G5Connect.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -11,8 +12,9 @@
 	<div>
 		<h1 class="text-2xl font-bold">Game servers</h1>
 		<p class="text-sm text-neutral-400">
-			Servers come from G5API. Enable the ones lobbies may launch matches on; the launch screen
-			offers enabled servers that G5API reports as free.
+			Servers come from G5API, as your own G5API account sees them. Enable the ones lobbies may
+			launch matches on; the launch screen offers enabled servers that G5API reports as free. Lobby
+			admins launch as their own G5API accounts, so lobby servers must be public in G5API.
 		</p>
 	</div>
 
@@ -20,18 +22,16 @@
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">{form.error}</p>
 	{/if}
 
-	{#if !data.configured}
-		<p role="alert" class="rounded-md bg-amber-950 px-4 py-2 text-sm text-amber-200">
-			G5API is not configured. Set G5API_URL, G5API_USER_ID and G5API_API_KEY.
-		</p>
+	<G5Connect connection={data.connection} />
+
+	{#if data.connection.status !== 'connected'}
+		<!-- Nothing to list until the site admin is connected to G5API. -->
 	{:else if data.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 			Couldn't load servers from G5API: {data.error}
 		</p>
 	{:else if data.servers.length === 0}
-		<p class="text-sm text-neutral-400">
-			G5API has no servers the service account can see. Add one in G5V (or make it public).
-		</p>
+		<p class="text-sm text-neutral-400">G5API has no servers your account can see.</p>
 	{:else}
 		<ul class="grid gap-2">
 			{#each data.servers as s (s.id)}
@@ -49,7 +49,15 @@
 						<span class="rounded bg-amber-900 px-2 py-0.5 text-xs text-amber-100">
 							Not in G5API
 						</span>
-					{:else if s.inUse}
+					{:else if !s.public}
+						<span
+							class="rounded bg-amber-900 px-2 py-0.5 text-xs text-amber-100"
+							title="Only its owner and G5API super admins can launch on a private server."
+						>
+							Private
+						</span>
+					{/if}
+					{#if s.inUse}
 						<span class="rounded bg-neutral-800 px-2 py-0.5 text-xs">In use</span>
 					{/if}
 					<form method="POST" action="?/toggle" use:enhance>
