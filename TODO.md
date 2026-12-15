@@ -3,8 +3,8 @@
 What's left, collected from the project spec (CLAUDE.md) and the decisions made while building
 M0–M6. Tick items off as they land; move anything new in here instead of leaving it in chat.
 
-Status (2026-12-14): M0–M6 built against the mock G5API, committed and pushed to
-github.com/dcrespo1/RNG; CI passes. M7 hasn't started.
+Status (2026-12-15): M0–M6 done. M7 in progress: G5API cookie auth, the Connect flow, the full
+stack (`stack/`) and server registration are built; no real CS2 server has been tried yet.
 
 ## Now
 
@@ -18,15 +18,16 @@ github.com/dcrespo1/RNG; CI passes. M7 hasn't started.
 
 Spec acceptance checks:
 
-- [ ] A full run from sign-in to launch creates a match that a CS2 server with MatchZy/Get5
+- [ ] A full run from sign-in to launch creates a match that a CS2 server with MatchZy
       actually loads.
 - [ ] A production compose file sits behind a reverse proxy with TLS; secrets come only from env;
       the README covers setup.
 
 ### Open questions (settle before M7)
 
-- [ ] **Game server plugin:** MatchZy or Get5? It affects which match-config fields G5API accepts
-      for sides and knife (`map_sides`, `side_type`).
+- [x] **Game server plugin:** decided 2026-12-15: MatchZy (Get5 is CS:GO-only). Checked
+      against MatchZy's source: it implements the Get5 commands G5API uses and accepts every
+      `map_sides` value RNG sends; details in CLAUDE.md under "MatchZy".
 - [ ] **Hosting:** homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam
       Web API key?
 
@@ -48,18 +49,24 @@ Spec acceptance checks:
       cover "not connected", "wrong Steam account" and "session expired mid-launch".
 - [x] Let the app container reach G5API: in the full stack it uses `http://g5api:3301` on the
       compose network (Caddy and its CA are gone).
-- [ ] Make a read-only check with a real forwarded cookie (`GET /isloggedin`,
-      `GET /servers/available`). Cookie auth has only been checked in the G5API source so far.
-- [ ] Register at least one CS2 server in G5API (there were none when the instance was checked),
-      then enable it at `/admin/servers`. Without G5V, RNG has to do this (`POST /servers` with
-      `public_server: 1`, as the site admin's forwarded session) from its site-admin pages.
+- [~] Make a read-only check with a real forwarded cookie. `GET /isloggedin` and `GET /servers`
+  work (Dylan connected through real Steam on /admin/servers, 2026-12-15);
+  `GET /servers/available` is untested until a server exists.
+- [x] Server registration in RNG: `/admin/servers/new` (`POST /servers`, `public_server: 1`, as
+      the site admin's forwarded session), edit/delete at `/admin/servers/<id>`, an RCON check
+      button, and a "Game servers" status panel on the lobby page (built 2026-12-15).
+- [ ] Register a real CS2 server through `/admin/servers/new` and enable it.
 
 ### Check against a real server
+
+MatchZy facts to confirm on the first launch: G5API sends `matchid` as a string (MatchZy
+validates it as an integer), and `get5_check_auths` is ignored (MatchZy kicks non-roster
+players on its own).
 
 - [ ] The match loads with the in-game veto off and the maps in the order the web veto produced
       (`skip_veto` + `veto_mappool`).
 - [ ] The sides are right: `team1_ct` / `team1_t` from a veto side choice, and a knife round for
-      the decider and for fixed maps. Check this for whichever plugin is chosen above.
+      the decider and for fixed maps.
 - [ ] Rosters: players are locked to their teams (`enforce_teams`), names come through, and the
       captain is marked.
 - [ ] `players_per_team` / `min_players_to_ready` work for 2v2–5v5, and Wingman matches load in
@@ -77,8 +84,8 @@ Spec acceptance checks:
   published Postgres port, `ORIGIN` set to the public https URL, restart policies.
   `stack/docker-compose.yml` has all of it with nginx on http://localhost:8080; switching to SWAG
   (commented out) needs a domain and a test run.
-- [ ] Lock down `/api` in the proxy to the paths browsers and game servers need (see "Public
-      servers are open to any Steam account"). Needs the plugin decision (MatchZy or Get5).
+- [x] Lock down `/api` in the proxy to the paths browsers and MatchZy need (2026-12-15, nginx and
+      SWAG configs; every other `/api` path is a 404, traversal/encoding probes included).
 - [ ] Secrets only from env: `STEAM_API_KEY` and a strong Postgres password
       (dev uses `pug`/`pug`).
 - [ ] Confirm the session cookie is `Secure` behind the proxy. SvelteKit sets it by default
@@ -102,11 +109,11 @@ Spec acceptance checks:
       setting?
 - [ ] **Orphaned G5API teams:** teams created by a launch that was then reset (or by a failed
       launch whose lobby changed) stay in G5API. Leave them, or delete them on reset?
-- [ ] **Public servers are open to any Steam account.** G5API has no allow-list, and
-      `/api` is reachable, so anyone can sign into G5API directly and start matches on public
-      servers. Possible fix: have the proxy expose only the G5API paths the browser and game
-      servers need (Steam login, logout, the plugin's match config/event endpoints), and point
-      RNG's server-side `G5API_URL` at G5API's internal address.
+- [ ] **Public servers are open to any Steam account.** Mostly closed (2026-12-15): the proxy
+      only exposes sign-in, sign-out and MatchZy's endpoints, so a stranger can still create a
+      G5API account by signing in but can't call the API with it.
+  - Idea, dropped for now (2026-12-15): a MariaDB allow-list (BEFORE INSERT/UPDATE triggers on
+    `get5.user`) would stop the G5API account being created at all.
 - [ ] **Postgres login** is still `pug` (short for pick-up game, not the old app name). Rename
       it?
 

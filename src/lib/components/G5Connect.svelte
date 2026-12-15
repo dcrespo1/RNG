@@ -7,7 +7,10 @@
 	import { page } from '$app/state';
 	import type { G5ConnectionView } from '#lib/server/g5api/connection.js';
 
-	let { connection }: { connection: G5ConnectionView } = $props();
+	let {
+		connection,
+		reason = 'This runs as your own G5API account. Sign into G5API with Steam first (it lasts a day).'
+	}: { connection: G5ConnectionView; reason?: string } = $props();
 
 	const connectHref = $derived(
 		`${resolve('/g5api/connect')}?next=${encodeURIComponent(page.url.pathname + page.url.search)}`
@@ -40,7 +43,7 @@
 				G5API is signed in as <strong>{connection.g5Name}</strong>, not your Steam account. Sign out
 				of G5API and connect again.
 			{:else}
-				This runs as your own G5API account. Sign into G5API with Steam first (it lasts a day).
+				{reason}
 			{/if}
 		</p>
 		<!-- eslint-disable svelte/no-navigation-without-resolve -- built from resolve() -->

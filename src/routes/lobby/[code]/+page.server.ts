@@ -32,8 +32,11 @@ import {
 	connectionView,
 	g5api,
 	g5Connection,
+	type G5Api,
+	type G5Connection,
 	type G5ConnectionView
 } from '#lib/server/g5api/index.js';
+import { lobbyServers } from '#lib/server/servers/service.js';
 import { launchLobby, launchServers, type LaunchServer } from '#lib/server/lobby/launch.js';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -42,13 +45,31 @@ export const load: PageServerLoad = async ({ locals, params, url, cookies }) => 
 	const lobby = await lobbyFromParam(params.code);
 	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
 	if (params.code !== lobby.code) redirect(308, `/lobby/${lobby.code}`);
+	// G5API is asked as the viewer's own G5API account, and only while the lobby can still launch.
+	const live = lobby.state !== 'launched' && lobby.state !== 'cancelled';
+	const conn = live ? await g5Connection(cookies, me.steamId) : null;
+	const api = conn?.status === 'connected' ? g5api(conn.session) : null;
 	return {
 		lobby,
 		me: me.steamId,
 		mapPool: await listMaps(db),
-		launch: await launchInfo(lobby, me.steamId, cookies)
+		servers: live ? await serverPanel(conn!, api) : null,
+		launch: await launchInfo(lobby, me.steamId, conn, api)
 	};
 };
+
+/**
+ * Which game servers this lobby could launch on: the ones site admins enabled and, when the
+ * viewer is connected to G5API, whether each is free right now.
+ */
+async function serverPanel(conn: G5Connection, api: G5Api | null) {
+	const view = { connection: connectionView(conn), error: null as string | null };
+	try {
+		return { ...view, list: await lobbyServers(db, api) };
+	} catch (e) {
+		return { ...view, list: await lobbyServers(db, null), error: (e as Error).message };
+	}
+}
 
 /**
  * The lobby admin's launch screen: their G5API connection (launching runs as their own G5API
@@ -57,19 +78,19 @@ export const load: PageServerLoad = async ({ locals, params, url, cookies }) => 
 async function launchInfo(
 	lobby: { state: string; adminSteamId: string },
 	me: string,
-	cookies: import('@sveltejs/kit').Cookies
+	conn: G5Connection | null,
+	api: G5Api | null
 ) {
 	const none = {
 		connection: null as G5ConnectionView | null,
 		servers: [] as LaunchServer[],
 		error: null as string | null
 	};
-	if (lobby.state !== 'ready' || lobby.adminSteamId !== me) return none;
-	const conn = await g5Connection(cookies, me);
+	if (lobby.state !== 'ready' || lobby.adminSteamId !== me || !conn) return none;
 	const connection = connectionView(conn);
-	if (conn.status !== 'connected') return { ...none, connection };
+	if (!api) return { ...none, connection };
 	try {
-		return { ...none, connection, servers: await launchServers(db, g5api(conn.session)!) };
+		return { ...none, connection, servers: await launchServers(db, api) };
 	} catch (e) {
 		return { ...none, connection, error: (e as Error).message };
 	}

@@ -7,7 +7,7 @@ export type PayloadError = 'not_ready' | 'teams_incomplete' | 'wrong_map_count';
 const playersOf = (lobby: LobbySnapshot, team: TeamNo) =>
 	lobby.members.filter((m) => m.role === 'player' && m.team === team);
 
-/** Get5 spectator/team entries can't contain ";" in names (it separates id and name). */
+/** G5API spectator/team entries can't contain ";" in names (it separates id and name). */
 const clean = (name: string) => name.replace(/[;\r\n]/g, ' ').trim() || 'player';
 
 /** A fresh team per match: the roster keyed by SteamID64, the draft captain marked. */
@@ -26,7 +26,8 @@ export function teamPayload(lobby: LobbySnapshot, team: TeamNo): G5TeamInput {
 
 /**
  * G5API `map_sides`: per map, which side team 1 starts on, or knife. Our maps record the side
- * chosen and the team that starts on it.
+ * chosen and the team that starts on it. MatchZy accepts team1_ct, team1_t, team2_ct, team2_t
+ * and knife, and refuses the whole match on anything else.
  */
 export function mapSide(m: LobbySnapshot['maps'][number]): 'team1_ct' | 'team1_t' | 'knife' {
 	if (m.side === 'knife' || !m.sideTeam) return 'knife';

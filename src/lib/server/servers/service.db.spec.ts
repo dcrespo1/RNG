@@ -1,0 +1,245 @@
+// Registering and managing game servers against a fake G5API.
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb } from '../db/client';
+import { gameServers } from '../db/schema';
+import { TEST_DATABASE_URL, truncateAll } from '../../../../tests/support/test-db';
+import { createG5Api, type G5SessionUser } from '../g5api/client';
+import {
+	adminServers,
+	canManage,
+	deleteServer,
+	editableServer,
+	lobbyServers,
+	registerForm,
+	registerServer,
+	setServerEnabled,
+	updateForm,
+	updateServer
+} from './service';
+
+const db = createDb(TEST_DATABASE_URL);
+beforeEach(() => truncateAll(db.$client));
+afterAll(() => db.$client.end());
+
+const ME: G5SessionUser = { id: 1, steam_id: '76561198000000001', name: 'Me', super_admin: 0 };
+const SUPER: G5SessionUser = { ...ME, id: 9, super_admin: 1 };
+
+type Row = Record<string, unknown> & { id: number };
+
+/** A fake G5API holding a server table. `pingable` decides whether RCON answers. */
+function fakeG5({ pingable = true } = {}) {
+	const rows: Row[] = [
+		{
+			id: 5,
+			user_id: 1,
+			name: 'Me',
+			display_name: 'Mine',
+			ip_string: '10.0.0.5',
+			port: 27015,
+			in_use: 0,
+			public_server: 1
+		},
+		{
+			id: 8,
+			user_id: 2,
+			name: 'Bob',
+			display_name: 'Bob box',
+			ip_string: '10.0.0.6',
+			port: 27015,
+			in_use: 1,
+			public_server: 1
+		}
+	];
+	const bodies: { key: string; body: unknown }[] = [];
+	let nextId = 20;
+	const fetchFn = (async (req: Request) => {
+		const url = new URL(req.url);
+		const key = `${req.method} ${url.pathname}`;
+		const text = await req.text();
+		const body = text ? (JSON.parse(text) as Record<string, unknown>[]) : null;
+		bodies.push({ key, body });
+		const status = /^\/servers\/(\d+)\/status$/.exec(url.pathname);
+		if (req.method === 'GET' && status) {
+			return pingable
+				? Response.json({ message: 'Server is alive and up to date.' })
+				: Response.json({ message: 'Server did not respond in 2500 ms.' }, { status: 408 });
+		}
+		switch (key) {
+			case 'GET /servers':
+				return Response.json({ servers: rows });
+			case 'GET /servers/myservers':
+				return Response.json({ servers: rows.filter((r) => r.user_id === 1) });
+			case 'POST /servers': {
+				const id = nextId++;
+				rows.push({ id, user_id: 1, in_use: 0, ...body![0] });
+				return Response.json(
+					pingable
+						? { message: 'Game server inserted successfully!', id }
+						: { message: 'Game Server did not respond in time.' }
+				);
+			}
+			case 'PUT /servers': {
+				const { server_id, ...rest } = body![0];
+				Object.assign(
+					rows.find((r) => r.id === server_id)!,
+					rest
+				);
+				return Response.json({ message: 'Game server updated successfully!' });
+			}
+			case 'DELETE /servers': {
+				const row = rows.find((r) => r.id === body![0].server_id)!;
+				if (row.in_use)
+					return Response.json({ message: 'Please cancel the match.' }, { status: 403 });
+				rows.splice(rows.indexOf(row), 1);
+				return Response.json({ message: 'Game server deleted successfully!' });
+			}
+		}
+		return Response.json({ message: 'not found' }, { status: 404 });
+	}) as unknown as typeof fetch;
+	const api = createG5Api({ baseUrl: 'http://g5', session: 's:x' }, { fetch: fetchFn });
+	return { api, rows, bodies };
+}
+
+const valid = {
+	name: 'Homelab',
+	host: 'cs2.example.net',
+	port: '27015',
+	rcon: 'hunter2!',
+	offer: 'on'
+};
+
+describe('forms', () => {
+	it('accepts hostnames and IPs, defaults gotv to unset, reads the offer checkbox', () => {
+		expect(registerForm.parse(valid)).toEqual({
+			name: 'Homelab',
+			host: 'cs2.example.net',
+			port: 27015,
+			gotvPort: undefined,
+			rcon: 'hunter2!',
+			offer: true
+		});
+		expect(registerForm.parse({ ...valid, host: '10.0.0.5', gotvPort: '27020' }).gotvPort).toBe(
+			27020
+		);
+		expect(registerForm.parse({ ...valid, host: '2001:db8::1' }).host).toBe('2001:db8::1');
+		expect(registerForm.parse({ ...valid, offer: undefined }).offer).toBe(false);
+	});
+
+	it.each([
+		['host with a port', { host: '10.0.0.5:27015' }],
+		['host with a scheme', { host: 'http://cs2.example.net' }],
+		['port out of range', { port: '70000' }],
+		['empty name', { name: '  ' }],
+		['empty rcon', { rcon: '' }],
+		['rcon with a space', { rcon: 'two words' }]
+	])('rejects %s', (_, patch) => {
+		expect(registerForm.safeParse({ ...valid, ...patch }).success).toBe(false);
+	});
+
+	it('editing: an empty RCON password means "keep the current one"', () => {
+		expect(updateForm.parse({ ...valid, rcon: '' }).rcon).toBeUndefined();
+	});
+});
+
+describe('servers', () => {
+	it('registers as public, owned by the caller, and offers it to lobbies', async () => {
+		const g5 = fakeG5();
+		const input = registerForm.parse(valid);
+		expect(await registerServer(db, g5.api, input)).toEqual({ id: 20, reachable: true });
+		expect(g5.bodies.at(-1)).toEqual({
+			key: 'POST /servers',
+			body: [
+				{
+					display_name: 'Homelab',
+					ip_string: 'cs2.example.net',
+					port: 27015,
+					rcon_password: 'hunter2!',
+					public_server: 1
+				}
+			]
+		});
+		expect(await db.select().from(gameServers)).toMatchObject([
+			{ g5ServerId: 20, displayName: 'Homelab', enabled: true }
+		]);
+	});
+
+	it('finds the new id when G5API saved the server but RCON did not answer', async () => {
+		const g5 = fakeG5({ pingable: false });
+		const input = registerForm.parse({ ...valid, offer: undefined });
+		expect(await registerServer(db, g5.api, input)).toEqual({ id: 20, reachable: false });
+		expect(await db.select().from(gameServers)).toEqual([]);
+	});
+
+	it('only the owner or a G5API super admin may manage a server', async () => {
+		const g5 = fakeG5();
+		expect(canManage({ user_id: 1 }, ME)).toBe(true);
+		expect(canManage({ user_id: 2 }, ME)).toBe(false);
+		expect(canManage({ user_id: 2 }, SUPER)).toBe(true);
+		expect(await editableServer(g5.api, ME, 8)).toBe('forbidden');
+		expect(await editableServer(g5.api, ME, 99)).toBe('not_found');
+		expect(await editableServer(g5.api, ME, 5)).toEqual({
+			id: 5,
+			name: 'Mine',
+			host: '10.0.0.5',
+			port: 27015,
+			gotvPort: null,
+			public: true,
+			inUse: false
+		});
+	});
+
+	it('update keeps the RCON password when none is given, and renames it in RNG', async () => {
+		const g5 = fakeG5();
+		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
+		await updateServer(db, g5.api, 5, updateForm.parse({ ...valid, rcon: '', name: 'Renamed' }));
+		const sent = (g5.bodies.at(-1)!.body as Record<string, unknown>[])[0];
+		expect(sent).not.toHaveProperty('rcon_password');
+		expect(sent).toMatchObject({ server_id: 5, display_name: 'Renamed', public_server: 1 });
+		expect(await db.select().from(gameServers)).toMatchObject([
+			{ g5ServerId: 5, displayName: 'Renamed', enabled: true }
+		]);
+	});
+
+	it('delete removes it in G5API and RNG; a server in use is refused and kept', async () => {
+		const g5 = fakeG5();
+		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
+		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
+		await deleteServer(db, g5.api, 5);
+		await expect(deleteServer(db, g5.api, 8)).rejects.toThrow(/cancel the match/);
+		expect((await db.select().from(gameServers)).map((s) => s.g5ServerId)).toEqual([8]);
+		expect(g5.rows.map((r) => r.id)).toEqual([8]);
+	});
+
+	it('status: 408 and 412 are answers, not errors', async () => {
+		expect(await fakeG5().api.serverStatus(5)).toMatchObject({ state: 'online' });
+		expect(await fakeG5({ pingable: false }).api.serverStatus(5)).toEqual({
+			state: 'offline',
+			message: 'Server did not respond in 2500 ms.'
+		});
+	});
+
+	it('admin list marks which servers the caller may manage, with their owner', async () => {
+		const list = await adminServers(db, fakeG5().api, ME);
+		expect(list.map((s) => [s.id, s.manageable, s.owner])).toEqual([
+			[5, true, 'Me'],
+			[8, false, 'Bob']
+		]);
+	});
+
+	it('lobby list: enabled servers, free or in use when the viewer is connected, else unknown', async () => {
+		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
+		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
+		await setServerEnabled(db, { id: 3, name: 'Gone' }, true);
+		await setServerEnabled(db, { id: 4, name: 'Off' }, false);
+		expect(await lobbyServers(db, fakeG5().api)).toEqual([
+			{ id: 8, name: 'Bob box', state: 'in_use' },
+			{ id: 3, name: 'Gone', state: 'missing' },
+			{ id: 5, name: 'Mine', state: 'free' }
+		]);
+		expect((await lobbyServers(db, null)).map((s) => s.state)).toEqual([
+			'unknown',
+			'unknown',
+			'unknown'
+		]);
+	});
+});

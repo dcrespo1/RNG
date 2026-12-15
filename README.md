@@ -75,8 +75,11 @@ and RNG forwards their G5API session cookie on its server-side calls. The sessio
 - Set G5API's `CLIENTHOME` to `https://host/g5api/connected`. G5API returns there after sign-in.
 - Set `G5API_URL` (how RNG's server reaches G5API, including the path prefix) and, if browsers
   reach it differently, `G5API_PUBLIC_URL`.
-- Mark the game servers public in G5API, so every member can launch on them, then enable the
-  ones lobbies may use at **/admin/servers**.
+- Register game servers at **/admin/servers** → **Register a server** (address, port, RCON
+  password). RNG registers them in G5API as public, owned by your G5API account, so every member
+  can launch on them. Enable the ones lobbies may use; owners (and G5API super admins) can check a
+  server over RCON, edit or delete it. The lobby page shows the offered servers and, for members
+  connected to G5API, which are free.
 
 Without a real G5API, `task mock` runs a mock on port 4010: a fake G5API Steam sign-in
 (`scripts/g5api-mock.ts`, it asks which SteamID64 to be) in front of Prism, generated from
@@ -95,6 +98,24 @@ docker compose -f stack/docker-compose.yml up -d --build
 
 Locally the proxy is nginx on http://localhost:8080 (Steam rejects a bare http://localhost sign-in realm). For a real domain with Let's Encrypt, switch to
 the commented-out SWAG service in the same file (`stack/swag/default.conf` has the routing).
+
+Outside the stack, G5API answers only on the paths browsers and game servers need: Steam
+sign-in (`/api/auth/steam`, its `/return`), `/api/logout`, the match config MatchZy downloads
+(`/api/matches/<id>/config`), and MatchZy's uploads (`/api/v2`, `/api/v2/demo`,
+`/api/v2/backup`). Everything else under `/api` is a 404; RNG's server calls G5API directly.
+
+### Game servers (MatchZy)
+
+RNG's matches run on CS2 servers with [MatchZy](https://shobhit-pathak.github.io/MatchZy/)
+(on CounterStrikeSharp). Get5 is CS:GO-only. For each server:
+
+- Install MatchZy and set `rcon_password`. G5API loads matches over RCON with MatchZy's Get5
+  commands (`get5_status`, `get5_loadmatch_url`), so nothing else needs configuring on the
+  server: the match config sets MatchZy's event, demo and backup URLs.
+- The server must reach `PUBLIC_URL` (it downloads the match config and posts events, demos
+  and backups to `PUBLIC_URL/api`), and G5API must reach the server's RCON port. Locally, set
+  `PUBLIC_URL` to this machine's LAN address rather than localhost.
+- Register it at **/admin/servers → Register a server**, press **Check**, and enable it.
 
 ## Health
 

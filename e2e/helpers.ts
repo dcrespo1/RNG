@@ -31,6 +31,16 @@ export async function resetLobbies() {
 }
 
 /** Admin creates a lobby with the given settings, then everyone else joins as players. */
+/** Forget which servers site admins offered to lobbies (game_servers). */
+export async function resetServers() {
+	const sql = postgres(TEST_DATABASE_URL, { max: 1, onnotice: () => {} });
+	try {
+		await sql`delete from game_servers`;
+	} finally {
+		await sql.end();
+	}
+}
+
 export async function lobbyWith(
 	browser: Browser,
 	size: number,

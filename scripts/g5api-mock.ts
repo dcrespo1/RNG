@@ -102,12 +102,13 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 			return res.end();
 		}
 		if (path === '/isloggedin') {
+			// User id 0 owns Prism's example server (user_id 0), so the mock user can manage it.
 			const id = sessionSteamId(req);
 			res.writeHead(200, { 'content-type': 'application/json' });
 			return res.end(
 				JSON.stringify(
 					id
-						? { id: 1, steam_id: id, name: `Mock ${id.slice(-4)}`, admin: 0, super_admin: 0 }
+						? { id: 0, steam_id: id, name: `Mock ${id.slice(-4)}`, admin: 0, super_admin: 0 }
 						: false
 				)
 			);

@@ -19,13 +19,8 @@ import {
 	updateFormat,
 	updateSettings
 } from './service';
-import {
-	adminServers,
-	launchLobby,
-	launchServers,
-	setServerEnabled,
-	type ApiFactory
-} from './launch';
+import { launchLobby, launchServers, type ApiFactory } from './launch';
+import { adminServers, setServerEnabled } from '#lib/server/servers/service.js';
 
 const db = createDb(TEST_DATABASE_URL);
 const P = Array.from({ length: 6 }, (_, i) => `765611980000007${String(i).padStart(2, '0')}`);
@@ -334,7 +329,7 @@ describe('servers', () => {
 	it('admin list: every server, with enabled flags; servers gone from G5API are flagged', async () => {
 		await setServerEnabled(db, { id: 3, name: 'Old box' }, true);
 		const api = fakeG5().factory(async () => {})!;
-		const list = await adminServers(db, api);
+		const list = await adminServers(db, api, { id: 1, steam_id: '76561198000000001' });
 		expect(list.map((s) => [s.id, s.enabled, s.inUse, s.missing])).toEqual([
 			[SERVER, true, false, false],
 			[8, false, true, false],

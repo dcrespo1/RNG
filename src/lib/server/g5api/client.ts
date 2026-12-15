@@ -7,6 +7,12 @@ type Schemas = components['schemas'];
 export type G5Server = Schemas['Server'];
 export type G5SessionUser = Schemas['SessionUser'];
 export type G5TeamInput = Schemas['TeamInput'];
+export type G5ServerInput = Schemas['ServerInput'];
+/** What RNG sends to register a server: address, port and RCON password are required. */
+export type G5ServerCreate = G5ServerInput &
+	Required<Pick<G5ServerInput, 'ip_string' | 'port' | 'rcon_password'>>;
+/** GET /servers/{id}/status, as a value: 408 and 412 are answers, not failures. */
+export type G5ServerStatus = { state: 'online' | 'offline' | 'outdated'; message: string };
 export type G5MatchInput = Schemas['MatchInput'] &
 	Required<Pick<Schemas['MatchInput'], 'team1_id' | 'team2_id' | 'max_maps'>>;
 
@@ -82,7 +88,9 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 		method: string,
 		path: string,
 		run: () => Promise<{ data?: unknown; error?: unknown; response: Response }>,
-		pick: (data: unknown) => T | undefined
+		pick: (data: unknown, status: number) => T | undefined,
+		/** Non-2xx statuses that are answers rather than failures; their body goes to pick. */
+		accept: readonly number[] = []
 	): Promise<T> {
 		const started = performance.now();
 		const log = async (status: number | null, error: string | null) => {
@@ -108,12 +116,13 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 			await log(status, message);
 			throw new G5ApiError(message, 'auth', status);
 		}
-		if (!res.response.ok) {
+		const accepted = accept.includes(status);
+		if (!res.response.ok && !accepted) {
 			const message = `G5API ${method} ${path} failed (${status}): ${describe(res.error)}`;
 			await log(status, message);
 			throw new G5ApiError(message, 'http', status);
 		}
-		const value = pick(res.data);
+		const value = pick(accepted ? res.error : res.data, status);
 		if (value === undefined) {
 			const message = `G5API ${method} ${path} returned an unexpected body: ${describe(res.data)}`;
 			await log(status, message);
@@ -152,6 +161,53 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 		/** Servers not in use that this user may use for a new match. */
 		listAvailableServers: () =>
 			call('GET', '/servers/available', () => client.GET('/servers/available'), serverList),
+
+		/** Servers this user owns. */
+		listMyServers: () =>
+			call('GET', '/servers/myservers', () => client.GET('/servers/myservers'), serverList),
+
+		/**
+		 * Registers a server owned by this user. G5API saves it even when it doesn't answer over
+		 * RCON, but then omits the new id (id: null).
+		 */
+		createServer: (server: G5ServerCreate) =>
+			call(
+				'POST',
+				'/servers',
+				() => client.POST('/servers', { body: [server] }),
+				(data) => (data && typeof data === 'object' ? { id: createdId(data) ?? null } : undefined)
+			),
+
+		/** Owner or G5API super admin. Fields left undefined are unchanged. */
+		updateServer: (id: number, server: G5ServerInput) =>
+			call(
+				'PUT',
+				'/servers',
+				() => client.PUT('/servers', { body: [{ server_id: id, ...server }] }),
+				() => true as const
+			),
+
+		/** Owner or G5API super admin; refused while the server is in use. */
+		deleteServer: (id: number) =>
+			call(
+				'DELETE',
+				'/servers',
+				() => client.DELETE('/servers', { body: [{ server_id: id }] }),
+				() => true as const
+			),
+
+		/** Pings the server over RCON (owner or G5API super admin). */
+		serverStatus: (id: number) =>
+			call(
+				'GET',
+				'/servers/{server_id}/status',
+				() => client.GET('/servers/{server_id}/status', { params: { path: { server_id: id } } }),
+				(body, status): G5ServerStatus => ({
+					state: status === 408 ? 'offline' : status === 412 ? 'outdated' : 'online',
+					message: describe(body)
+				}),
+				[408, 412]
+			),
 
 		createTeam: (team: G5TeamInput) =>
 			call('POST', '/teams', () => client.POST('/teams', { body: [team] }), createdId),

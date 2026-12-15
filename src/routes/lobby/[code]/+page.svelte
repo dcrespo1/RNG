@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Avatar from '#lib/components/Avatar.svelte';
@@ -24,6 +25,26 @@
 	let live = $state<LobbySnapshot | null>(null);
 	let connected = $state(false);
 	const lobby = $derived(live && live.version >= data.lobby.version ? live : data.lobby);
+
+	// The server panel and launch screen come from the load, not the live snapshot: rerun it
+	// when the lobby changes state live (e.g. the veto timer finishing into ready).
+	$effect(() => {
+		if (live && live.version > data.lobby.version && live.state !== data.lobby.state) {
+			void invalidateAll();
+		}
+	});
+	let refreshing = $state(false);
+	async function refreshServers() {
+		refreshing = true;
+		await invalidateAll();
+		refreshing = false;
+	}
+	const serverBadge = {
+		free: ['Free', 'bg-emerald-900 text-emerald-100'],
+		in_use: ['In use', 'bg-neutral-800 text-neutral-300'],
+		missing: ['Not in G5API', 'bg-amber-900 text-amber-100'],
+		unknown: ['Status unknown', 'bg-neutral-800 text-neutral-400']
+	} as const;
 
 	$effect(() => {
 		const source = new EventSource(`/lobby/${data.lobby.code}/events`);
@@ -601,6 +622,65 @@
 			</ul>
 		{/if}
 	</section>
+
+	{#if data.servers && !data.launch.connection && lobby.state !== 'launched' && lobby.state !== 'cancelled'}
+		{@const list = data.servers.list}
+		{@const free = list.filter((x) => x.state === 'free').length}
+		<section class="grid gap-3" data-testid="server-status">
+			<div class="flex flex-wrap items-center gap-3">
+				<h2 class="text-lg font-semibold">Game servers</h2>
+				{#if data.servers.connection.status === 'connected' && list.length}
+					<span
+						class="rounded px-2 py-0.5 text-xs {free
+							? 'bg-emerald-900 text-emerald-100'
+							: 'bg-amber-900 text-amber-100'}"
+						data-testid="servers-free"
+					>
+						{free} of {list.length} free
+					</span>
+				{/if}
+				<button
+					type="button"
+					onclick={refreshServers}
+					disabled={refreshing}
+					class="ml-auto rounded-md bg-neutral-800 px-3 py-1 text-xs hover:bg-neutral-700 disabled:opacity-50"
+				>
+					{refreshing ? 'Checking…' : 'Refresh'}
+				</button>
+			</div>
+			{#if list.length === 0}
+				<p class="text-sm text-neutral-400">
+					No server is offered to lobbies yet. A site admin can register and enable one under
+					Servers.
+				</p>
+			{:else}
+				<ul class="flex flex-wrap gap-2">
+					{#each list as s (s.id)}
+						<li
+							class="flex items-center gap-2 rounded-lg bg-neutral-900 px-3 py-2 text-sm"
+							data-testid="lobby-server-{s.id}"
+						>
+							{s.name}
+							<span class="rounded px-1.5 text-xs {serverBadge[s.state][1]}">
+								{serverBadge[s.state][0]}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if data.servers.error}
+				<p role="alert" class="text-sm text-red-300">
+					Couldn't ask G5API which are free: {data.servers.error}
+				</p>
+			{/if}
+			{#if list.length && data.servers.connection.status !== 'connected'}
+				<G5Connect
+					connection={data.servers.connection}
+					reason="Connect to G5API to see which servers are free (the lobby admin needs it to launch)."
+				/>
+			{/if}
+		</section>
+	{/if}
 
 	{#if me && lobby.state !== 'cancelled'}
 		<section class="flex flex-wrap gap-3 border-t border-neutral-800 pt-6">
