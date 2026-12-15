@@ -7,6 +7,7 @@
 		type TeamNo,
 		type VetoView
 	} from '#lib/lobby/types.js';
+	import { isTestPlayer } from '#lib/lobby/test-players.js';
 
 	let { lobby, veto, me }: { lobby: LobbySnapshot; veto: VetoView; me: string } = $props();
 
@@ -19,13 +20,32 @@
 		lobby.members.find((m) => m.isCaptain && m.team === t && m.role === 'player');
 
 	/** I may act on the running step: its team's captain, or (vote mode) any player of that team. */
-	const canAct = $derived(
+	const canActSelf = $derived(
 		!!cur &&
 			!!mine &&
 			mine.role === 'player' &&
 			mine.team === cur.team &&
 			(veto.mode === 'vote' || mine.isCaptain)
 	);
+	/**
+	 * The lobby admin acts for test players: for a test-player captain, or (vote mode, when not on
+	 * the acting team) as every test player on it. The server applies the same rule.
+	 */
+	const forTestPlayers = $derived.by(() => {
+		if (!cur || canActSelf || lobby.adminSteamId !== me) return false;
+		if (veto.mode === 'captain') {
+			const c = captainOf(cur.team);
+			return !!c && isTestPlayer(c.steamId);
+		}
+		const onTeam = mine?.role === 'player' && mine.team === cur.team;
+		return (
+			!onTeam &&
+			lobby.members.some(
+				(m) => m.role === 'player' && m.team === cur.team && isTestPlayer(m.steamId)
+			)
+		);
+	});
+	const canAct = $derived(canActSelf || forTestPlayers);
 
 	// Countdown: the server says how long was left when it sent the snapshot; count down from there.
 	let receivedAt = $state(Date.now());
@@ -62,7 +82,9 @@
 		veto.votes.filter((v) =>
 			key.mapId !== undefined ? v.mapId === key.mapId : v.side === key.side
 		);
-	const myVote = $derived(veto.votes.find((v) => v.steamId === me) ?? null);
+	const myVote = $derived(
+		veto.votes.find((v) => (forTestPlayers ? isTestPlayer(v.steamId) : v.steamId === me)) ?? null
+	);
 	const teamPlayers = $derived(
 		cur ? lobby.members.filter((m) => m.role === 'player' && m.team === cur.team) : []
 	);
@@ -126,7 +148,11 @@
 				></div>
 			</div>
 			<p class="text-sm text-neutral-400" data-testid="veto-hint">
-				{#if veto.mode === 'captain'}
+				{#if forTestPlayers}
+					{veto.mode === 'captain'
+						? `You choose for ${captainOf(cur.team)?.personaName ?? 'the captain'} (test player).`
+						: `You vote for this team's test players; change it until time runs out. (${veto.votes.length}/${teamPlayers.length} voted)`}
+				{:else if veto.mode === 'captain'}
 					{canAct
 						? "You're the captain: your choice counts immediately."
 						: `${captainOf(cur.team)?.personaName ?? 'The captain'} is choosing…`}

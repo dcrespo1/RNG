@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import Avatar from '#lib/components/Avatar.svelte';
 	import type { LobbyMember } from '#lib/lobby/types.js';
+	import { isTestPlayer } from '#lib/lobby/test-players.js';
 
 	let {
 		member,
@@ -24,6 +25,11 @@
 >
 	<Avatar src={member.avatarUrl} name={member.personaName} size={32} />
 	<span class="truncate" data-testid="member">{member.personaName}</span>
+	{#if isTestPlayer(member.steamId)}
+		<span class="rounded bg-neutral-700 px-1.5 text-xs text-neutral-300" title="Test player">
+			test
+		</span>
+	{/if}
 	{#if member.isCaptain}
 		<span class="rounded bg-sky-900 px-1.5 text-xs text-sky-200" title="Captain">captain</span>
 	{/if}

@@ -270,6 +270,11 @@ Launch rules chosen in M6
 • Launched lobbies show the match id and `connect ip:port`. (The G5V link and G5V_URL were removed in M7: G5V is not used.)
 • E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the auth (user-api header today, the G5API cookie after M7) against the spec. Failure injection is covered in launch.db.spec.ts.
 
+Test players (2026-12-15, so one person can try a whole lobby)
+• TEST_PLAYERS=on (default off) shows lobby admins "Fill empty slots with test players" in setup. Test players are users rows with reserved SteamID64s 76561190000000001–…050 (lobby/test-players.ts): SteamID64-shaped, below the first real individual account, so Steam never signs anyone in as them and G5API accepts them as-is. A test player is in at most one active lobby.
+• The lobby admin acts for them, enforced in the service (actingFor): picks for a test-player captain on the clock, chooses in the veto for a test-player captain, and in vote mode, when not on the acting team, casts the vote of every test player on it. Veto timers still resolve on their own. "Remove test players" clears teams if they were in them.
+• A launched match lists them on the rosters, so a real CS2 server will wait for players who never come; use it to check the flow and the G5API payload.
+
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 
 • The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).

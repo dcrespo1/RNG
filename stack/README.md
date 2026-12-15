@@ -83,6 +83,7 @@ Fill in `stack/.env`. It is git-ignored. Generate each secret with `openssl rand
 | `G5API_DBKEY`           | **Exactly 32 characters** (`openssl rand -hex 16` gives that). G5API encrypts RCON passwords and API keys with it. **Never change it after servers are registered**: G5API couldn't decrypt their RCON passwords any more. |
 | `G5API_SESSION_SECRET`  | Secret. Signs G5API's session cookies; changing it signs everyone out of G5API.                                                                                                                                            |
 | `MAP_IMAGE_IMPORT`      | `on` downloads map screenshots from GitHub at boot; `off` skips it.                                                                                                                                                        |
+| `TEST_PLAYERS`          | `on` shows "Fill empty slots with test players" to lobby admins, who then pick and vote for them in the draft and veto, so one person can try a whole lobby. Leave `off` for real games.                                   |
 | `SWAG_*`, `TZ`          | Only for SWAG (section 8).                                                                                                                                                                                                 |
 
 Back up `stack/.env` somewhere safe. The database passwords and `G5API_DBKEY` can't be

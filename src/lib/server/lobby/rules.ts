@@ -50,7 +50,9 @@ export type LobbyError =
 	| 'server_not_enabled'
 	| 'server_unavailable'
 	| 'launching'
-	| 'launch_failed';
+	| 'launch_failed'
+	| 'test_players_off'
+	| 'no_test_players';
 
 export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_found: 'No lobby with that code.',
@@ -103,7 +105,9 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 		'That server is not enabled for lobbies. A site admin can enable it under Servers.',
 	server_unavailable: 'That server is in use or no longer available in G5API. Pick another one.',
 	launching: 'A launch is already in progress.',
-	launch_failed: 'The launch failed.'
+	launch_failed: 'The launch failed.',
+	test_players_off: 'Test players are turned off on this server (TEST_PLAYERS=on enables them).',
+	no_test_players: 'No test players are free right now. Remove some from other lobbies first.'
 };
 
 type Counts = { players: number; spectators: number };

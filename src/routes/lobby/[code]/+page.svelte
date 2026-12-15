@@ -17,6 +17,7 @@
 		type LobbySnapshot,
 		type TeamNo
 	} from '#lib/lobby/types.js';
+	import { isTestPlayer } from '#lib/lobby/test-players.js';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -81,6 +82,14 @@
 	const myCaptainTeam = $derived(me?.isCaptain ? me.team : null);
 	const myTurn = $derived(onClock !== null && myCaptainTeam === onClock);
 	const captainOf = (t: TeamNo) => players.find((m) => m.isCaptain && m.team === t);
+	/** The lobby admin picks for a test player captain whose turn it is. */
+	const pickingFor = $derived.by(() => {
+		if (myTurn || onClock === null || !amAdmin) return null;
+		const c = captainOf(onClock);
+		return c && isTestPlayer(c.steamId) ? c : null;
+	});
+	const canPick = $derived(myTurn || !!pickingFor);
+	const testPlayerCount = $derived(lobby.members.filter((m) => isTestPlayer(m.steamId)).length);
 
 	// Maps.
 	const offered = $derived(data.mapPool.filter((m) => (lobby.wingman ? m.wingman : m.active)));
@@ -306,7 +315,7 @@
 
 	{#if lobby.draft}
 		<section
-			class="rounded-lg px-4 py-3 {myTurn
+			class="rounded-lg px-4 py-3 {canPick
 				? 'bg-emerald-900 text-emerald-50'
 				: 'bg-neutral-900 text-neutral-300'}"
 			data-testid="draft-status"
@@ -316,6 +325,9 @@
 				Draft complete.
 			{:else if myTurn}
 				<strong>Your pick!</strong> Choose a player for {lobby.teams?.[onClock]}.
+			{:else if pickingFor}
+				<strong>Pick for {pickingFor.personaName}</strong> (test player): choose a player for
+				{lobby.teams?.[onClock]}.
 			{:else}
 				{captainOf(onClock)?.personaName ?? 'A captain'} is picking for {lobby.teams?.[onClock]}…
 			{/if}
@@ -345,10 +357,10 @@
 						<PlayerRow
 							member={m}
 							isLobbyAdmin={m.steamId === lobby.adminSteamId}
-							highlight={myTurn}
+							highlight={canPick}
 						>
 							{#snippet actions()}
-								{#if myTurn}
+								{#if canPick}
 									<form method="POST" action="?/pick" use:enhance>
 										<input type="hidden" name="steamId" value={m.steamId} />
 										<button
@@ -809,6 +821,29 @@
 						<form method="POST" action="?/startDraft" use:enhance>
 							<button class="rounded-md bg-emerald-500 px-4 py-2 font-semibold text-emerald-950">
 								Start draft
+							</button>
+						</form>
+					{/if}
+				</div>
+			{/if}
+
+			{#if (data.testPlayers && isOpen && !full) || testPlayerCount}
+				<div class="flex flex-wrap items-center gap-3 text-sm" data-testid="test-players">
+					<span class="text-neutral-400">
+						Test players{testPlayerCount ? ` (${testPlayerCount} in lobby)` : ''}: you pick and vote
+						for them in the draft and veto.
+					</span>
+					{#if data.testPlayers && isOpen && !full}
+						<form method="POST" action="?/addTestPlayers" use:enhance>
+							<button class="rounded-md bg-neutral-800 px-3 py-1.5 hover:bg-neutral-700">
+								Fill empty slots with test players
+							</button>
+						</form>
+					{/if}
+					{#if testPlayerCount}
+						<form method="POST" action="?/removeTestPlayers" use:enhance>
+							<button class="rounded-md bg-neutral-800 px-3 py-1.5 hover:bg-neutral-700">
+								Remove test players
 							</button>
 						</form>
 					{/if}

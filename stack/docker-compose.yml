@@ -22,6 +22,7 @@ services:
       STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY in stack/.env}
       ADMIN_STEAM_IDS: ${ADMIN_STEAM_IDS:-}
       MAP_IMAGE_IMPORT: ${MAP_IMAGE_IMPORT:-on}
+      TEST_PLAYERS: ${TEST_PLAYERS:-off}
       # RNG's server talks to G5API directly on the internal network; browsers use /api.
       G5API_URL: http://g5api:3301
       G5API_PUBLIC_URL: ${PUBLIC_URL}/api

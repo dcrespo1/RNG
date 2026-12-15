@@ -20,6 +20,12 @@ import {
 	type TeamNo
 } from '../../lobby/types';
 import { applyPick, checkStart, onTheClock, type DraftState } from '../draft/engine';
+import {
+	isTestPlayer,
+	TEST_PLAYER_MAX,
+	testPlayerId,
+	testPlayerName
+} from '../../lobby/test-players';
 import { coinFlip, cryptoRng, randomSplit, type Rng, type Split } from '../draft/random';
 import { generateCode } from './codes';
 import {
@@ -498,6 +504,86 @@ export function cancelLobby(db: Db, lobbyId: string, actor: string): Promise<Res
 	});
 }
 
+// ---------- test players (TEST_PLAYERS=on; the route checks the flag)
+
+/**
+ * Lobby admin, setup: fills every free player slot with test players, so one person can try
+ * shuffle, draft, veto and launch. Test players are users with reserved SteamID64s (see
+ * lobby/test-players.ts); a test player is in at most one active lobby, like anyone else.
+ */
+export function addTestPlayers(
+	db: Db,
+	lobbyId: string,
+	actor: string
+): Promise<Result<{ added: number }>> {
+	return db.transaction(async (tx) => {
+		const [lobby] = await tx.select().from(lobbies).where(eq(lobbies.id, lobbyId)).for('update');
+		if (!lobby) return err('not_found');
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		const closed = checkOpen(lobby.state);
+		if (closed) return err(closed);
+		const current = await memberRows(tx, lobbyId);
+		const free = lobby.teamSize * 2 - countRoles(current).players;
+		if (free <= 0) return err('full');
+
+		const all = Array.from({ length: TEST_PLAYER_MAX }, (_, i) => i + 1);
+		await tx
+			.insert(users)
+			.values(all.map((n) => ({ steamId: testPlayerId(n), personaName: testPlayerName(n) })))
+			.onConflictDoNothing();
+		// Lock the free test users first (skipping any another lobby is taking right now), then
+		// drop those already in an active lobby: that read sees every commit made before the lock.
+		const locked = await tx
+			.select({ steamId: users.steamId })
+			.from(users)
+			.where(inArray(users.steamId, all.map(testPlayerId)))
+			.orderBy(asc(users.steamId))
+			.for('update', { skipLocked: true });
+		const busy = await tx
+			.select({ steamId: lobbyMembers.steamId })
+			.from(lobbyMembers)
+			.innerJoin(lobbies, eq(lobbies.id, lobbyMembers.lobbyId))
+			.where(
+				and(
+					inArray(lobbyMembers.steamId, all.map(testPlayerId)),
+					inArray(lobbies.state, activeStates)
+				)
+			);
+		const taken = new Set(busy.map((b) => b.steamId));
+		const pick = locked
+			.map((r) => r.steamId)
+			.filter((id) => !taken.has(id))
+			.slice(0, free);
+		if (!pick.length) return err('no_test_players');
+		await tx
+			.insert(lobbyMembers)
+			.values(pick.map((steamId) => ({ lobbyId, steamId, role: 'player' as const })));
+		await touch(tx, lobby);
+		return { ok: true as const, added: pick.length };
+	});
+}
+
+/** Lobby admin: removes every test player. Teams formed with them go back to setup. */
+export function removeTestPlayers(db: Db, lobbyId: string, actor: string): Promise<Result> {
+	return mutate(db, lobbyId, async (tx, lobby, current) => {
+		if (lobby.adminSteamId !== actor) return err('not_lobby_admin');
+		if (!activeStates.includes(lobby.state)) return err('not_open');
+		const bots = current.filter((m) => isTestPlayer(m.steamId));
+		if (!bots.length) return err('not_member');
+		await tx.delete(lobbyMembers).where(
+			and(
+				eq(lobbyMembers.lobbyId, lobbyId),
+				inArray(
+					lobbyMembers.steamId,
+					bots.map((b) => b.steamId)
+				)
+			)
+		);
+		const brokeTeams = bots.some((b) => b.role === 'player' && b.team !== null);
+		return { ok: true, patch: brokeTeams ? await clearTeams(tx, lobby) : {} };
+	});
+}
+
 export type LobbySettings = {
 	teamSize: number;
 	spectatorSlots: number;
@@ -698,7 +784,7 @@ export function draftPick(db: Db, lobbyId: string, actor: string, target: string
 		if (lobby.state !== 'teams' || lobby.teamMode !== 'draft') return err('not_in_draft');
 		const state = draftStateOf(lobby, current);
 		if (!state) return err('not_in_draft');
-		const res = applyPick(state, actor, target);
+		const res = applyPick(state, actingFor(lobby, draftCaptainOnClock(state), actor), target);
 		if ('error' in res) return err(res.error);
 		const fresh = res.state.picks.slice(state.picks.length);
 		for (const [i, p] of fresh.entries()) {
@@ -710,6 +796,18 @@ export function draftPick(db: Db, lobbyId: string, actor: string, target: string
 		return { ok: true };
 	});
 }
+
+const draftCaptainOnClock = (state: DraftState) => {
+	const team = onTheClock(state);
+	return team ? state.captains[team] : null;
+};
+
+/**
+ * Who an action counts as: the lobby admin acts for a test player whose turn it is; everyone else
+ * acts as themselves.
+ */
+const actingFor = (lobby: Lobby, turn: string | null, actor: string) =>
+	turn && isTestPlayer(turn) && actor === lobby.adminSteamId ? turn : actor;
 
 /** Lobby admin: back to setup from teams/maps/ready. Teams are forgotten, settings kept. */
 export function resetToSetup(db: Db, lobbyId: string, actor: string): Promise<Result> {
@@ -924,15 +1022,28 @@ export function vetoChoose(
 		if (!state || !cur || !lobby.vetoDeadline) return err('veto_not_running');
 		if (cur.idx !== stepIdx || lobby.vetoDeadline <= now) return err('veto_step_over');
 
-		const me = members.find((m) => m.steamId === actor);
-		if (!me) return err('not_member');
+		if (!members.some((m) => m.steamId === actor)) return err('not_member');
 		const team = vetoTeamNo(lobby, cur.team);
-		if (me.role !== 'player' || me.team !== team) return err('not_your_turn');
+		const onTeam = members.filter((m) => m.role === 'player' && m.team === team);
+		const isAdmin = actor === lobby.adminSteamId;
 
 		if (lobby.teamMode === 'draft') {
-			if (!me.isCaptain) return err('not_veto_captain');
-			return commitVetoStep(tx, lobby, state, cur.team, choice, 'captain', actor, now);
+			const captain = onTeam.find((m) => m.isCaptain)?.steamId ?? null;
+			const as = actingFor(lobby, captain, actor);
+			if (as !== captain) {
+				return err(onTeam.some((m) => m.steamId === actor) ? 'not_veto_captain' : 'not_your_turn');
+			}
+			return commitVetoStep(tx, lobby, state, cur.team, choice, 'captain', as, now);
 		}
+
+		// Vote mode: players of the acting team vote for themselves. A lobby admin who is not on
+		// that team casts the vote of every test player on it instead.
+		const voters = onTeam.some((m) => m.steamId === actor)
+			? [actor]
+			: isAdmin
+				? onTeam.filter((m) => isTestPlayer(m.steamId)).map((m) => m.steamId)
+				: [];
+		if (!voters.length) return err('not_your_turn');
 
 		const check = applyVeto(state, cur.team, choice);
 		if ('error' in check) return err(vetoErrors[check.error]);
@@ -942,10 +1053,10 @@ export function vetoChoose(
 		};
 		await tx
 			.insert(vetoVotes)
-			.values({ lobbyId, stepIdx, steamId: actor, ...vote })
+			.values(voters.map((steamId) => ({ lobbyId, stepIdx, steamId, ...vote })))
 			.onConflictDoUpdate({
 				target: [vetoVotes.lobbyId, vetoVotes.stepIdx, vetoVotes.steamId],
-				set: { ...vote, updatedAt: now }
+				set: { mapId: sql`excluded.map_id`, side: sql`excluded.side`, updatedAt: now }
 			});
 		return { ok: true };
 	});

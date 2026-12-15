@@ -1,9 +1,11 @@
 import { redirect } from '@sveltejs/kit';
+import { TEST_PLAYERS } from '$app/env/private';
 import { z } from 'zod';
 import { db } from '#lib/server/db/index.js';
 import { requireUser } from '#lib/server/auth/index.js';
 import { lobbyFail, lobbyFromParam } from '#lib/server/lobby/http.js';
 import {
+	addTestPlayers,
 	cancelLobby,
 	changeMaps,
 	chooseFixedMaps,
@@ -13,6 +15,7 @@ import {
 	kickMember,
 	leaveLobby,
 	lockTeams,
+	removeTestPlayers,
 	renameTeam,
 	resetToSetup,
 	setCaptain,
@@ -52,6 +55,7 @@ export const load: PageServerLoad = async ({ locals, params, url, cookies }) => 
 	return {
 		lobby,
 		me: me.steamId,
+		testPlayers: TEST_PLAYERS,
 		mapPool: await listMaps(db),
 		servers: live ? await serverPanel(conn!, api) : null,
 		launch: await launchInfo(lobby, me.steamId, conn, api)
@@ -260,6 +264,15 @@ export const actions: Actions = {
 	changeMaps: async ({ locals, params, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);
 		return done(await changeMaps(db, lobbyId, me));
+	},
+	addTestPlayers: async ({ locals, params, url }) => {
+		if (!TEST_PLAYERS) return lobbyFail('test_players_off');
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await addTestPlayers(db, lobbyId, me));
+	},
+	removeTestPlayers: async ({ locals, params, url }) => {
+		const { me, lobbyId } = await context(locals, url, params.code);
+		return done(await removeTestPlayers(db, lobbyId, me));
 	},
 	rename: async ({ locals, params, request, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);

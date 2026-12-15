@@ -46,6 +46,14 @@ export const variables = defineEnvVars({
 			.optional()
 			.transform((v) => v !== 'off')
 	},
+	TEST_PLAYERS: {
+		description:
+			'"on" lets lobby admins fill empty player slots with test players and act for them in the draft and veto, so one person can try a whole lobby. Default "off"; leave it off in production.',
+		schema: z
+			.enum(['on', 'off', ''])
+			.optional()
+			.transform((v) => v === 'on')
+	},
 	G5API_URL: {
 		description:
 			"G5API base URL as RNG's server reaches it, including its path prefix, e.g. https://localhost/api (or the mock, http://localhost:4010). Unset: launching is disabled. RNG holds no G5API credentials: it forwards the acting member's own G5API session cookie.",
