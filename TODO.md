@@ -3,13 +3,13 @@
 What's left, collected from the project spec (CLAUDE.md) and the decisions made while building
 M0–M6. Tick items off as they land; move anything new in here instead of leaving it in chat.
 
-Status (2026-12-13): M0–M6 built against the mock G5API. M0–M5 are committed. M6 and the
-PUGmonkey → RNG rename are not committed yet. M7 hasn't started.
+Status (2026-12-14): M0–M6 built against the mock G5API, committed and pushed to
+github.com/dcrespo1/RNG; CI passes. M7 hasn't started.
 
 ## Now
 
-- [ ] Commit the PUGmonkey → RNG rename and M6.
-- [ ] Push to a git remote and confirm CI passes: lint, G5API type check, typecheck, unit and E2E.
+- [x] Commit the PUGmonkey → RNG rename and M6 (2df69ac).
+- [x] Push to a git remote and confirm CI passes: lint, G5API type check, typecheck, unit and E2E.
       This is M0's last open box: `task db:migrate` and the tests pass locally, but CI has never
       run (the repo has no remote yet). CI's E2E needs Docker for the Prism mock; GitHub's
       ubuntu runners have it.
@@ -30,18 +30,29 @@ Spec acceptance checks:
 - [ ] **Hosting:** homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam
       Web API key?
 
+- [x] **G5API auth without G5V:** decided 2026-12-14. No API keys: RNG forwards the acting
+      member's own G5API session cookie. Any allow-listed member can create a lobby and launch.
+      Servers are public in G5API. Findings and rules are in CLAUDE.md under "G5API auth".
+
 ### Connect to the real G5API
 
-- [ ] In G5V, create a dedicated service account and make it a G5API admin, so it sees every
-      server (otherwise only public ones and its own).
-- [ ] Generate the account's API key (`PUT /users` with `new_api: true`) and set `G5API_URL`
-      (`https://localhost/api` locally), `G5API_USER_ID`, `G5API_API_KEY` and `G5V_URL` in `.env`.
+- [ ] Switch the client from the `user-api` header to forwarding the `G5API` cookie. Remove
+      `G5API_USER_ID` / `G5API_API_KEY` (env, compose, `.env.example`, README, tests). Make sure
+      `g5api_calls` never records the cookie.
+- [ ] "Connect to G5API" flow: `GET /isloggedin` check, redirect to `/api/auth/steam`, a
+      CLIENTHOME landing page in RNG that returns the member to where they were, and a SteamID
+      match check.
+- [ ] Set G5API's `CLIENTHOME` to that RNG page, and serve RNG at `https://localhost/` in place
+      of G5V so both share the hostname.
+- [ ] Mock/E2E: Prism and the fake fetch accept the `G5API` cookie (`sessionCookie` scheme);
+      cover "not connected", "wrong Steam account" and "session expired mid-launch".
 - [ ] Let the app container reach the Caddy-hosted instance: `host.docker.internal` (or host
       networking) plus `NODE_EXTRA_CA_CERTS` pointing at Caddy's local root CA.
-- [ ] Make a read-only check with the real key (`GET /servers/available`) to confirm the
-      `user-api` header works. It has only been tested against the mock.
-- [ ] Register at least one CS2 server in G5V (there were none when the instance was checked),
-      then enable it at `/admin/servers`.
+- [ ] Make a read-only check with a real forwarded cookie (`GET /isloggedin`,
+      `GET /servers/available`). Cookie auth has only been checked in the G5API source so far.
+- [ ] Register at least one CS2 server in G5API (there were none when the instance was checked),
+      then enable it at `/admin/servers`. Without G5V, RNG has to do this (`POST /servers` with
+      `public_server: 1`, as the site admin's forwarded session) from its site-admin pages.
 
 ### Check against a real server
 
@@ -54,7 +65,8 @@ Spec acceptance checks:
 - [ ] `players_per_team` / `min_players_to_ready` work for 2v2–5v5, and Wingman matches load in
       Wingman mode.
 - [ ] Spectators from `spectator_auths` can join as spectators.
-- [ ] The G5V match link (`G5V_URL` + `/match/<id>`) opens the right page in your G5V.
+- [ ] Remove the G5V match link and `G5V_URL` (env, compose, `.env.example`, README, lobby page,
+      admin servers page, E2E). G5V is not used.
 - [ ] The connect info is enough to join. The launch screen shows `connect ip:port` only;
       G5API's server list doesn't include a server password, so a passworded server needs
       another way to share it.
@@ -63,7 +75,7 @@ Spec acceptance checks:
 
 - [ ] Write a production compose file: app + Postgres behind the reverse proxy with TLS, no
       published Postgres port, `ORIGIN` set to the public https URL, restart policies.
-- [ ] Secrets only from env: `STEAM_API_KEY`, `G5API_API_KEY` and a strong Postgres password
+- [ ] Secrets only from env: `STEAM_API_KEY` and a strong Postgres password
       (dev uses `pug`/`pug`).
 - [ ] Confirm the session cookie is `Secure` behind the proxy. SvelteKit sets it by default
       except on plain-http localhost, and the app relies on that.
@@ -71,7 +83,7 @@ Spec acceptance checks:
       lobby history.
 - [ ] Decide whether the app should reach GitHub at boot for map images (`MAP_IMAGE_IMPORT`) in
       production, or whether images should be imported once and the import turned off.
-- [ ] Update the README: production setup, the G5API service account, enabling servers, and
+- [ ] Update the README: production setup, G5API's `CLIENTHOME` and same-hostname requirement, connecting to G5API, registering and enabling servers, and
       the TLS/CA notes.
 
 ## Decisions to confirm (built with a default)
@@ -86,6 +98,11 @@ Spec acceptance checks:
       setting?
 - [ ] **Orphaned G5API teams:** teams created by a launch that was then reset (or by a failed
       launch whose lobby changed) stay in G5API. Leave them, or delete them on reset?
+- [ ] **Public servers are open to any Steam account.** G5API has no allow-list, and
+      `/api` is reachable, so anyone can sign into G5API directly and start matches on public
+      servers. Possible fix: have the proxy expose only the G5API paths the browser and game
+      servers need (Steam login, logout, the plugin's match config/event endpoints), and point
+      RNG's server-side `G5API_URL` at G5API's internal address.
 - [ ] **Postgres login** is still `pug` (short for pick-up game, not the old app name). Rename
       it?
 
@@ -105,8 +122,7 @@ Spec acceptance checks:
       openapi-typescript officially supports TS 6.
 - [ ] Remove the old Docker volume `pugmonkey_pgdata` once the renamed `rng_pgdata` has proven
       fine (`docker volume rm pugmonkey_pgdata`).
-- [ ] Optional: rename the repo folder `~/repos/PUGmonkey` to match. Claude Code's project
-      memory is tied to the folder path.
+- [x] Rename the repo folder `~/repos/PUGmonkey` to `~/repos/RNG`.
 
 ## Later (not v1, from the spec)
 
@@ -120,5 +136,5 @@ Spec acceptance checks:
 
 ## Ideas (not in the spec)
 
-- [ ] Send the web veto to G5API (`/vetoes`, `/vetosides`) so G5V shows the pick/ban history.
+- [ ] Send the web veto to G5API (`/vetoes`, `/vetosides`) so G5API records the pick/ban history.
 - [ ] Show the `g5api_calls` audit log to site admins for failed launches.

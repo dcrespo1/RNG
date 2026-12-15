@@ -2,6 +2,7 @@ CS2 Lobby & Match Setup App — Project Spec
 Dec 13, 2026 · @Dylan
 Overview
 A small web app where an allow-listed group of friends signs in with Steam, opens a lobby, shares its code, sets up teams and maps, and hands the finished match to G5API so the CS2 server is configured automatically.
+RNG replaces G5V entirely. G5V (G5API's own web front end) is not used, not deployed, and not linked to, at any point: not for sign-in, not to create accounts or API keys, not to register servers, and not to view matches. Anything RNG needs from G5API is done by RNG itself, server-to-server. Never write a setup step, link, env var or feature that depends on G5V.
 Goals
 • Sign-in only through official Steam OpenID; access limited to an allow-list of SteamID64s.
 • Any allow-listed user can create a lobby with a short shareable code; others join by entering it.
@@ -10,7 +11,7 @@ Goals
 • Series: BO1 or BO3. Maps: fixed by the admin, or a captain-run pick/ban veto modelled on current pro CS2.
 • The finished configuration is created as a match in G5API, the source of truth for servers and match state.
 Non-goals (v1)
-• Public sign-up, matchmaking, ELO/ranking, or stats dashboards (G5API/G5V already covers stats).
+• Public sign-up, matchmaking, ELO/ranking, or stats dashboards (G5API records stats; showing them in RNG is a later feature, never via G5V).
 • Running or provisioning game servers. The app only selects a server G5API already knows about.
 • BO5, wingman, or custom team sizes beyond 5v5 (keep the model open to them, don't build UI for them).
 Roles and core flows
@@ -62,7 +63,7 @@ Authentication
     BO1 veto (7-map pool), the current Major order: Team A bans 2, Team B bans 3, Team A bans 1, and the last map is played. The starting side is set by knife round.
     The veto engine is driven by data: a sequence of {team, action: ban|pick|side} steps per format, so BO5 or other orders can be added later without changing code. Each step has an optional timer (default off). When a timer expires, the server makes a random valid choice.
     Launch
-    In ready, the lobby admin sees a summary: teams with players, maps with sides, and the server, picked from the servers G5API reports as available. They press Launch. The app creates both teams and the match in G5API, stores the returned match ID, and shows the connect info and a link to the match in G5V/G5API.
+    In ready, the lobby admin sees a summary: teams with players, maps with sides, and the server, picked from the servers G5API reports as available. They press Launch. The app creates both teams and the match in G5API, stores the returned match ID, and shows the connect info and the G5API match ID.
     Tech stack and architecture
     The whole thing is one full-stack SvelteKit app with Postgres. That fills in the "?" with a server layer that doesn't need a separate backend service.
     Layer
@@ -94,12 +95,12 @@ Docker + docker compose, Taskfile
 Same as your other homelab projects
 Players only ever talk to the app. The app owns lobby state in Postgres and calls Steam and G5API from the server; G5API then configures the CS2 server.
 G5API integration
-The app talks to G5API server-to-server, as a single service account, through a typed client generated from the provided openapi.yaml. The browser never calls G5API directly and never sees its credentials.
-G5API is the backend that replaced get5-web for creating CS2 teams and matches and tracking their stats. It ships with no front end: you either use G5V or build your own, which is what this app is. Its README lists three ways to authenticate: Steam (via passport-steam), local logins, and API keys. Steam auth is on by default, and you must be authenticated before any call that changes data. A Swagger UI is served at /api-docs.
+The app talks to G5API server-to-server, as the RNG member who triggered the call, by forwarding that member's own G5API session cookie (see "G5API auth" below), through a typed client generated from the provided openapi.yaml. The browser never calls G5API's data endpoints directly; its only contact with G5API is the Steam sign-in redirect.
+G5API is the backend that replaced get5-web for creating CS2 teams and matches and tracking their stats. It ships with no front end. Its usual one is G5V; RNG is our own front end and replaces G5V entirely (G5V is not used at all). Its README lists three ways to authenticate: Steam (via passport-steam), local logins, and API keys. Steam auth is on by default, and you must be authenticated before any call that changes data. A Swagger UI is served at /api-docs.
 Rules for Claude
 • The spec is already committed. Keep it at g5api/openapi.yaml, or update this path to wherever it lives. Generate types with openapi-typescript and call the API with openapi-fetch. Never hand-write request or response shapes. Regenerate the types whenever the spec changes.
 • All G5API calls go through one module, src/lib/server/g5api/. Nothing else imports the client.
-• Credentials come from env vars: G5API_URL, plus G5API_API_KEY (or service-account login details, depending on what the spec supports). Read openapi.yaml to confirm how auth is passed (header, cookie, or user_api field) before writing the client, and record the answer in this section.
+• RNG holds no G5API credentials: no API key, no service account, nothing in env or Postgres. The only G5API env var is G5API_URL. Auth is the caller's G5API session cookie (securitySchemes.sessionCookie, cookie name G5API), forwarded per request and never stored or logged.
 • Every G5API call made during launch is logged to g5api_calls (endpoint, status, duration, error body).
 Launch sequence (endpoint and field names must be confirmed against openapi.yaml)
 
@@ -177,7 +178,7 @@ The build runs as 8 milestones, done in order. Each one ships something you can 
 M0 — Skeleton
 Set up SvelteKit (TypeScript), Tailwind, and Drizzle against Postgres. Add docker compose, a Taskfile, CI, and a health route.
 [x] docker compose up from a clean clone serves / and /healthz returns 200 with the DB status
-[~] task db:migrate creates an empty schema; task test and task lint pass in CI (local green; CI unverified until pushed)
+[x] task db:migrate creates an empty schema; task test and task lint pass in CI (confirmed on GitHub 2026-12-14)
 M1 — Steam sign-in and allow-list
 Build the Steam OpenID login and callback, verification, the allowed_users check, sessions, and logout. Add an admin page that adds and removes SteamID64s.
 [x] An allow-listed account signs in and sees its persona name and avatar; a non-listed account gets 403 and no cookie (stub E2E + real Steam sign-in verified 2026-12-13)
@@ -219,11 +220,12 @@ Later (not v1): BO5, veto step timers, lobby chat, ready-check, match history pu
 Open questions
 Settle these before the milestone listed next to each. Claude should ask about them rather than guess.
 [x] Backend language (before M0). Decided 2026-12-13: full-stack SvelteKit. This spec assumes full-stack SvelteKit. The alternative is a Go API (chi + sqlc + pgx) with a SvelteKit static front end. Go is more code, but gives a single binary and keeps the veto/draft engines in Go.
-[x] G5API auth mode (before M6). Decided 2026-12-13: one dedicated G5API service account. Its key is sent as the user-api header "<user_id>:<api_key>" (securitySchemes.userApiKey; key generated with PUT /users new_api: true). Env: G5API_URL, G5API_USER_ID, G5API_API_KEY.
+[x] G5API auth mode (before M6). Decided 2026-12-13, superseded 2026-12-14 by "G5API auth without G5V" below: one dedicated G5API service account. Its key is sent as the user-api header "<user_id>:<api_key>" (securitySchemes.userApiKey; key generated with PUT /users new_api: true). Env: G5API_URL, G5API_USER_ID, G5API_API_KEY.
 [x] Teams in G5API (before M6). Decided 2026-12-13: fresh teams for every match (two POST /teams per launch; ids kept on lobby_teams.g5_team_id so a retry reuses them).
 [ ] Game server plugin (before M7). MatchZy or Get5? It affects which match-config fields G5API accepts for sides and knife.
 [x] Lobby size (before M2). Decided 2026-12-13: team size 2–5 per side (G5API players_per_team), set by the lobby admin, default 5. Spectator slots 0–10 beyond the player slots, default 2, sent as spectator_auths at launch. For 2v2 the lobby admin chooses Wingman on/off (G5API wingman flag; Wingman needs its own map pool, built in M4). This replaces lobbies.capacity with team_size + spectator_slots, and lobby_members gets role (player/spectator).
 [x] Random-mode veto (before M5). Decided 2026-12-13: an interactive team vote. Every player on the acting team may vote during the step's 10 seconds (votes can be changed); when time is up the most-voted choice wins, ties are broken at random among the leaders, and no votes means a random valid choice.
+[x] G5API auth without G5V (before M7). Decided 2026-12-14: no API keys. RNG forwards the acting member's own G5API session cookie. Any allow-listed member can create a lobby and launch; the launching member's G5API account owns the teams and match. Game servers are public in G5API, so any member may launch on them. Details under "G5API auth" below.
 [ ] Hosting (before M7). Homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam Web API key?
 
 Implementation notes (SvelteKit 3, learned in M0)
@@ -263,10 +265,10 @@ Veto rules chosen in M5 (Dylan, 2026-12-13)
 Launch rules chosen in M6
 • Client: src/lib/server/g5api/client.ts (openapi-fetch over the generated schema.d.ts) is the only code that calls G5API; g5api/index.ts builds it from env. Services take a G5Api argument (tests pass one backed by a fake fetch). redirect: 'manual'; a 3xx is reported as an auth failure. Every launch call is logged to g5api_calls (never the key).
 • Types: task g5:gen writes schema.d.ts (committed, ESLint-ignored); task g5:check (in CI) fails when it drifts from openapi.yaml. openapi-typescript 7 declares a TS 5 peer; package.json overrides it for that package only.
-• Site admins enable servers on /admin/servers (table game_servers, the one table beyond the spec's nine). The launch screen offers servers G5API lists under /servers/available that are enabled here. The service account sees all servers only if it is a G5API admin; otherwise only public and its own.
+• Site admins enable servers on /admin/servers (table game_servers, the one table beyond the spec's nine). The launch screen offers servers G5API lists under /servers/available that are enabled here. Visibility vs. use (checked in G5API source 2026-12-14): a G5API admin sees every server in /servers/available, but POST /matches on a non-public server requires the server's owner or a super admin (403 "User does not own this server").
 • Launch (lobby/launch.ts): claim (lobbies.launch_started_at, expires after 2 min, doubles as a fencing token) → GET /servers/available → POST /teams ×2 (or PUT on retry) → POST /matches with skip_veto 1, veto_mappool in play order, map_sides (team1_ct/team1_t/knife), players_per_team, spectator_auths, is_pug, wingman → launched. Team and match ids are stored the moment G5API returns them, so retries reuse them; a stored match id skips straight to "launched". Failures after the claim are stored in lobbies.launch_error and shown to everyone; the lobby stays ready. Reset or "Change maps" drops the claim and any match id, and the running launch then stops.
-• Launched lobbies show the match id, `connect ip:port` and a G5V link (G5V_URL + /match/<id>).
-• E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the user-api header against the spec. Failure injection is covered in launch.db.spec.ts.
+• Launched lobbies show the match id, `connect ip:port` and a G5V link (G5V_URL + /match/<id>). To be removed in M7: G5V is not used (see Overview).
+• E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the auth (user-api header today, the G5API cookie after M7) against the spec. Failure injection is covered in launch.db.spec.ts.
 
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 
@@ -280,9 +282,27 @@ Launch rules chosen in M6
 • E2E: Playwright runs tests/support/prepare-e2e-db.ts (Node type stripping) before the preview server, then NODE_ENV=test only for preview. Never pkill -f a pattern that appears in your own shell command.
 
 Local G5API instance (probed 2026-12-13, read-only)
-• G5V is served at https://localhost/ and G5API under https://localhost/api (Caddy, TLS from Caddy's local CA). So G5API_URL=https://localhost/api.
+• G5API is served under https://localhost/api (G5V currently sits at https://localhost/ on this box but is not used; RNG is meant to take that place) (Caddy, TLS from Caddy's local CA). So G5API_URL=https://localhost/api.
 • /api/api-docs/openapi.yaml is semantically identical to g5api/openapi.yaml (v2.3.1.1). g5api/ is in .prettierignore so the copy stays byte-identical.
 • Unauthenticated calls to protected endpoints return 302 to /auth/steam (without the /api prefix). The client must use redirect: 'manual' and treat a 302 as an auth failure, not follow it.
-• Auth for the service account: the user-api header "<user_id>:<api_key>" (securitySchemes.userApiKey), so the env vars are G5API_USER_ID + G5API_API_KEY. Not yet tested with a real key.
+• Auth: M6 code still sends a service-account user-api header (G5API_USER_ID + G5API_API_KEY). M7 replaces it with session-cookie forwarding; see "G5API auth" below.
 • Map pool on the instance: inferno, ancient, mirage, nuke, anubis, dust2, vertigo (all enabled). No public servers registered yet.
 • From inside docker, "localhost" is the container itself: reaching this instance needs host.docker.internal (or the host network) plus NODE_EXTRA_CA_CERTS pointing at Caddy's root CA.
+
+G5API auth (decided 2026-12-14, to be built in M7)
+Findings from the G5API source (~/repos/G5API):
+• G5API authenticates a request in exactly two ways (Utils.ensureAuthenticated): the user-api header "<id>:<key>", or its passport session cookie G5API (Steam login or local login). express-bearer-token is loaded but unused. No scopes: either way the request acts as that user.
+• The session cookie is host-only, Path=/, no Domain, maxAge 24 h and not rolling (REDISTTL 86400). The browser therefore sends it to any app on the same hostname, whatever the path or port.
+• After Steam login (/auth/steam → /auth/steam/return) G5API always redirects to its CLIENTHOME config, with no return-to parameter. A first Steam login creates the G5API user automatically.
+• Every Steam login resets the user's admin/super_admin flags from G5API's ADMINS/SUPERADMINS env.
+• POST /matches on a server needs one of: the server is public, the caller owns it, or the caller is a super admin. Plain admin is not enough. /servers/available shows non-admins only public servers and their own.
+• G5API has no allow-list: any Steam account can sign into it.
+• There is no headless Steam login: OpenID needs a person in a browser.
+
+How RNG uses it:
+• Deployment: RNG and G5API share one hostname, G5API under a path (https://host/api), so the browser sends the G5API cookie to RNG. G5API's CLIENTHOME points at an RNG page (e.g. https://host/g5api/connected). If G5API ever moves to its own hostname, this breaks (G5API would need a fork to set the cookie Domain).
+• Any action that calls G5API (launch, the server list, registering servers on /admin/servers) reads the G5API cookie from the incoming request and sends it as the Cookie header on the server-to-server calls. It is never stored, logged (g5api_calls included) or sent anywhere but G5API_URL.
+• Before showing those actions, RNG calls GET /isloggedin with the cookie. If it returns false, RNG shows "Connect to G5API": it remembers where the member was (in RNG's own session), sends them to /api/auth/steam, and the CLIENTHOME page sends them back. If the G5API user's steam_id differs from the RNG member's, RNG refuses and asks them to reconnect.
+• Any allow-listed member can create a lobby and launch. The member who presses Launch is the G5API owner of the teams and the match. Retries (by them or a later lobby admin) reuse stored team/match ids as before; an expired session mid-launch leaves the lobby in ready with "Connect to G5API".
+• Game servers are registered in G5API as public (public_server 1), so every member can launch on them; site admins still choose which ones RNG offers on /admin/servers.
+• Removed in M7: G5API_USER_ID, G5API_API_KEY, the user-api header in the client, and G5V_URL.
