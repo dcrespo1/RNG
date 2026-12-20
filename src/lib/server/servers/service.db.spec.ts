@@ -9,9 +9,12 @@ import {
 	canManage,
 	deleteServer,
 	editableServer,
+	findDuplicate,
+	freeServer,
 	lobbyServers,
 	registerForm,
 	registerServer,
+	removeServer,
 	setServerEnabled,
 	updateForm,
 	updateServer
@@ -50,6 +53,12 @@ function fakeG5({ pingable = true } = {}) {
 			public_server: 1
 		}
 	];
+	// Match 40 is still open on Bob's server (8): its series end never reached G5API.
+	const matches: Row[] = [
+		{ id: 30, server_id: 8, end_time: '2026-12-19T20:00:00Z', cancelled: 0, forfeit: 0 },
+		{ id: 40, server_id: 8, end_time: null, cancelled: 0, forfeit: 0 },
+		{ id: 41, server_id: 5, end_time: null, cancelled: 0, forfeit: 0 }
+	];
 	const bodies: { key: string; body: unknown }[] = [];
 	let nextId = 20;
 	const fetchFn = (async (req: Request) => {
@@ -64,7 +73,18 @@ function fakeG5({ pingable = true } = {}) {
 				? Response.json({ message: 'Server is alive and up to date.' })
 				: Response.json({ message: 'Server did not respond in 2500 ms.' }, { status: 408 });
 		}
+		const cancel = /^\/matches\/(\d+)\/cancel$/.exec(url.pathname);
+		if (req.method === 'GET' && cancel) {
+			const m = matches.find((x) => x.id === Number(cancel[1]))!;
+			m.cancelled = 1;
+			m.end_time = '2026-12-20T12:00:00Z';
+			const server = rows.find((r) => r.id === m.server_id);
+			if (server) server.in_use = 0;
+			return Response.json({ message: 'Match has been cancelled successfully.' });
+		}
 		switch (key) {
+			case 'GET /matches':
+				return Response.json({ matches });
 			case 'GET /servers':
 				return Response.json({ servers: rows });
 			case 'GET /servers/myservers':
@@ -97,7 +117,7 @@ function fakeG5({ pingable = true } = {}) {
 		return Response.json({ message: 'not found' }, { status: 404 });
 	}) as unknown as typeof fetch;
 	const api = createG5Api({ baseUrl: 'http://g5', session: 's:x' }, { fetch: fetchFn });
-	return { api, rows, bodies };
+	return { api, rows, bodies, matches, fetchFn };
 }
 
 const valid = {
@@ -210,6 +230,61 @@ describe('servers', () => {
 		expect(g5.rows.map((r) => r.id)).toEqual([8]);
 	});
 
+	it('refuses a second registration of the same address, also on edit', async () => {
+		const g5 = fakeG5();
+		const again = registerForm.parse({ ...valid, host: '10.0.0.6', port: '27015' });
+		await expect(registerServer(db, g5.api, again)).rejects.toThrow(
+			'10.0.0.6:27015 is already registered as "Bob box" (#8).'
+		);
+		expect(g5.bodies.some((b) => b.key === 'POST /servers')).toBe(false);
+		// Host names compare without case; the server's own address isn't a duplicate of itself.
+		expect((await findDuplicate(g5.api, 'CS2.local', 27015))?.id).toBeUndefined();
+		expect((await findDuplicate(g5.api, '10.0.0.5', 27015, 5))?.id).toBeUndefined();
+		expect((await findDuplicate(g5.api, '10.0.0.5', 27016))?.id).toBeUndefined();
+		await expect(
+			updateServer(
+				db,
+				g5.api,
+				5,
+				updateForm.parse({ name: 'Mine', host: '10.0.0.6', port: '27015' })
+			)
+		).rejects.toThrow(/already registered/);
+		await updateServer(
+			db,
+			g5.api,
+			5,
+			updateForm.parse({ name: 'Mine', host: '10.0.0.5', port: '27015' })
+		);
+	});
+
+	it('remove: deletes servers this account manages, only forgets the others', async () => {
+		const g5 = fakeG5();
+		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
+		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
+		await setServerEnabled(db, { id: 99, name: 'Gone' }, true);
+		expect(await removeServer(db, g5.api, ME, 8)).toBe('forgotten');
+		expect(await removeServer(db, g5.api, ME, 99)).toBe('forgotten');
+		expect(g5.rows.map((r) => r.id)).toEqual([5, 8]);
+		expect(await removeServer(db, g5.api, ME, 5)).toBe('deleted');
+		expect(g5.rows.map((r) => r.id)).toEqual([8]);
+		expect(await db.select().from(gameServers)).toEqual([]);
+		// A super admin deletes; G5API's in-use refusal is caught before calling it.
+		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
+		await expect(removeServer(db, g5.api, SUPER, 8)).rejects.toThrow(/Free it first/);
+		expect((await db.select().from(gameServers)).map((s) => s.g5ServerId)).toEqual([8]);
+	});
+
+	it('free: cancels the open matches on a server stuck in use, and only those', async () => {
+		const g5 = fakeG5();
+		expect(await freeServer(g5.api, 8)).toEqual([40]);
+		expect(g5.rows.find((r) => r.id === 8)!.in_use).toBe(0);
+		expect(g5.bodies.filter((b) => b.key.endsWith('/cancel')).map((b) => b.key)).toEqual([
+			'GET /matches/40/cancel'
+		]);
+		await expect(freeServer(g5.api, 8)).rejects.toThrow(/no open match/);
+		expect(g5.matches.find((m) => m.id === 41)!.cancelled).toBe(0);
+	});
+
 	it('status: 408 and 412 are answers, not errors', async () => {
 		expect(await fakeG5().api.serverStatus(5)).toMatchObject({ state: 'online' });
 		expect(await fakeG5({ pingable: false }).api.serverStatus(5)).toEqual({
@@ -226,16 +301,30 @@ describe('servers', () => {
 		]);
 	});
 
-	it('lobby list: enabled servers, free or in use when the viewer is connected, else unknown', async () => {
+	it('lobby list: enabled servers, in use while G5API has an open match on them, asked anonymously', async () => {
 		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
 		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
-		await setServerEnabled(db, { id: 3, name: 'Gone' }, true);
+		await setServerEnabled(db, { id: 3, name: 'Idle' }, true);
 		await setServerEnabled(db, { id: 4, name: 'Off' }, false);
-		expect(await lobbyServers(db, fakeG5().api)).toEqual([
+		const g5 = fakeG5();
+		g5.matches.find((m) => m.id === 41)!.cancelled = 1;
+		const cookies: (string | null)[] = [];
+		const anon = createG5Api(
+			{ baseUrl: 'http://g5', session: null },
+			{
+				fetch: ((req: Request) => {
+					cookies.push(req.headers.get('cookie'));
+					return g5.fetchFn(req);
+				}) as typeof fetch
+			}
+		);
+		expect(await lobbyServers(db, anon)).toEqual([
 			{ id: 8, name: 'Bob box', state: 'in_use' },
-			{ id: 3, name: 'Gone', state: 'missing' },
+			{ id: 3, name: 'Idle', state: 'free' },
 			{ id: 5, name: 'Mine', state: 'free' }
 		]);
+		expect(cookies).toEqual([null]);
+		expect(g5.bodies.map((b) => b.key)).toEqual(['GET /matches']);
 		expect((await lobbyServers(db, null)).map((s) => s.state)).toEqual([
 			'unknown',
 			'unknown',

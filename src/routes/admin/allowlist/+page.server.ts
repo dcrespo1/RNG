@@ -2,7 +2,12 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { db } from '#lib/server/db/index.js';
 import { requireAdmin } from '#lib/server/auth/index.js';
-import { addAllowed, listAllowed, removeAllowed } from '#lib/server/auth/allowlist.js';
+import {
+	addAllowed,
+	listAllowed,
+	removeAllowed,
+	updateAllowed
+} from '#lib/server/auth/allowlist.js';
 import { steamId64, steamIdInput } from '#lib/server/steam-id.js';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -14,6 +19,23 @@ const addSchema = z.object({
 		.optional()
 		.transform((v) => v === 'on')
 });
+
+const updateSchema = z.object({
+	steamId: steamId64,
+	newSteamId: steamIdInput,
+	note: z.string().trim().max(200).optional(),
+	isAdmin: z
+		.literal('on')
+		.optional()
+		.transform((v) => v === 'on')
+});
+
+const updateMessages = {
+	already_listed: 'That SteamID64 is already on the list.',
+	not_listed: 'That SteamID64 is not on the list any more.',
+	self: "You can't change your own SteamID64 or remove your own site-admin flag.",
+	last_admin: "You can't demote the last site admin."
+} as const;
 
 const messages = {
 	already_listed: 'That SteamID64 is already on the list.',
@@ -39,6 +61,24 @@ export const actions: Actions = {
 		const res = await addAllowed(db, parsed.data);
 		if (!res.ok) return fail(409, { action: 'add', error: messages[res.error], steamId });
 		return { action: 'add', added: parsed.data.steamId };
+	},
+	update: async ({ locals, request }) => {
+		const me = requireAdmin(locals);
+		const form = Object.fromEntries(await request.formData());
+		const editing = typeof form.steamId === 'string' ? form.steamId : '';
+		const parsed = updateSchema.safeParse(form);
+		if (!parsed.success) {
+			return fail(400, { action: 'update', error: parsed.error.issues[0].message, editing });
+		}
+		const { steamId, newSteamId, note, isAdmin } = parsed.data;
+		const res = await updateAllowed(
+			db,
+			steamId,
+			{ steamId: newSteamId, note, isAdmin },
+			me.steamId
+		);
+		if (!res.ok) return fail(409, { action: 'update', error: updateMessages[res.error], editing });
+		return { action: 'update', updated: newSteamId };
 	},
 	remove: async ({ locals, request }) => {
 		const me = requireAdmin(locals);

@@ -56,6 +56,24 @@
 		</p>
 	{/if}
 
+	{#if form?.removed}
+		<p class="rounded-md bg-emerald-950 px-4 py-2 text-sm text-emerald-200" data-testid="removed">
+			Server #{form.removed.id}
+			{form.removed.how === 'deleted'
+				? 'deleted from G5API and RNG.'
+				: 'removed from RNG. It is still in G5API, owned by another account.'}
+		</p>
+	{/if}
+
+	{#if form?.freed}
+		<p class="rounded-md bg-emerald-950 px-4 py-2 text-sm text-emerald-200" data-testid="freed">
+			Server #{form.freed.id} is free again: cancelled G5API match{form.freed.matches.length === 1
+				? ''
+				: 'es'}
+			{form.freed.matches.map((m) => `#${m}`).join(', ')}.
+		</p>
+	{/if}
+
 	<G5Connect connection={data.connection} />
 
 	{#if data.connection.status !== 'connected'}
@@ -99,6 +117,27 @@
 					{/if}
 					{#if s.inUse}
 						<span class="rounded bg-neutral-800 px-2 py-0.5 text-xs">In use</span>
+						<form
+							method="POST"
+							action="?/free"
+							use:enhance={({ cancel }) => {
+								if (
+									!confirm(
+										`Free ${s.name}? This cancels the G5API match still open on it, and ends it on the server if it is loaded there.`
+									)
+								)
+									cancel();
+							}}
+						>
+							<input type="hidden" name="id" value={s.id} />
+							<button
+								aria-label="Free {s.name}"
+								title="G5API still marks this server in use. Cancel the open match on it."
+								class="rounded-md bg-neutral-800 px-3 py-1.5 text-sm hover:bg-neutral-700"
+							>
+								Free
+							</button>
+						</form>
 					{/if}
 					{#if checked}
 						<span
@@ -139,6 +178,33 @@
 									: 'bg-neutral-800 hover:bg-neutral-700'}"
 							>
 								{s.enabled ? 'Enabled' : 'Enable'}
+							</button>
+						</form>
+					{/if}
+					{#if s.manageable || s.enabled || s.missing}
+						{@const deletes = s.manageable && !s.missing}
+						<form
+							method="POST"
+							action="?/remove"
+							use:enhance={({ cancel }) => {
+								if (
+									!confirm(
+										deletes
+											? `Delete ${s.name} (#${s.id}) from G5API and RNG? This can't be undone.`
+											: `Remove ${s.name} (#${s.id}) from RNG? Lobbies won't be offered it any more; it stays in G5API.`
+									)
+								)
+									cancel();
+							}}
+						>
+							<input type="hidden" name="id" value={s.id} />
+							<button
+								aria-label="{deletes ? 'Delete' : 'Remove'} {s.name}"
+								disabled={deletes && s.inUse}
+								title={deletes && s.inUse ? 'Free the server first.' : undefined}
+								class="rounded-md bg-red-900 px-3 py-1.5 text-sm text-red-100 hover:bg-red-800 disabled:opacity-50"
+							>
+								{deletes ? 'Delete' : 'Remove'}
 							</button>
 						</form>
 					{/if}

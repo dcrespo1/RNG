@@ -100,8 +100,8 @@ players on its own).
 
 ## Decisions to confirm (built with a default)
 
-- [ ] **Wingman map pool:** seeded as a best guess: Inferno, Nuke, Vertigo, Overpass. Check it
-      against the current CS2 Wingman rotation and adjust at `/admin/maps`.
+- [x] **Wingman map pool:** Dylan's list (2026-12-20): Cobblestone, Inferno, Nuke, Overpass,
+      Vertigo, Debris, Eldorado, Poseidon. Seeded, and migration 0008 updates existing databases.
 - [ ] **Team votes are visible to everyone,** including the other team. Hide them from the
       other team?
 - [ ] **5v5 veto needs exactly 7 maps** in the pool (Start veto is disabled otherwise). Keep

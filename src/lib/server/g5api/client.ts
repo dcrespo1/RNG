@@ -6,6 +6,7 @@ import type { components, paths } from './schema';
 type Schemas = components['schemas'];
 export type G5Server = Schemas['Server'];
 export type G5SessionUser = Schemas['SessionUser'];
+export type G5Match = Schemas['Match'];
 export type G5TeamInput = Schemas['TeamInput'];
 export type G5ServerInput = Schemas['ServerInput'];
 /** What RNG sends to register a server: address, port and RCON password are required. */
@@ -21,9 +22,10 @@ export type G5Config = {
 	baseUrl: string;
 	/**
 	 * The acting member's own G5API session: the value of their `G5API` cookie, forwarded from
-	 * their request. Never stored or logged.
+	 * their request. Never stored or logged. null for an anonymous client, which can only use
+	 * G5API's public endpoints (e.g. GET /matches); anything else gets the login redirect.
 	 */
-	session: string;
+	session: string | null;
 };
 
 /** G5API's passport session cookie (securitySchemes.sessionCookie). */
@@ -74,7 +76,10 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 	const timeoutMs = opts.timeoutMs ?? 15_000;
 	const client = createClient<paths>({
 		baseUrl: config.baseUrl.replace(/\/+$/, ''),
-		headers: { cookie: `${G5_SESSION_COOKIE}=${encodeURIComponent(config.session)}` },
+		headers:
+			config.session === null
+				? {}
+				: { cookie: `${G5_SESSION_COOKIE}=${encodeURIComponent(config.session)}` },
 		// Unauthenticated calls get a 302 to /auth/steam: report it, never follow it.
 		redirect: 'manual',
 		fetch: (req: Request) => fetchFn(req, { signal: AbortSignal.timeout(timeoutMs) })
@@ -221,7 +226,30 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 			),
 
 		createMatch: (match: G5MatchInput) =>
-			call('POST', '/matches', () => client.POST('/matches', { body: [match] }), createdId)
+			call('POST', '/matches', () => client.POST('/matches', { body: [match] }), createdId),
+
+		/** Every match G5API has that isn't cancelled (it answers 404 when there are none). */
+		listMatches: () =>
+			call(
+				'GET',
+				'/matches',
+				() => client.GET('/matches'),
+				(data, status): G5Match[] | undefined =>
+					status === 404 ? [] : (data as { matches?: G5Match[] } | undefined)?.matches,
+				[404]
+			),
+
+		/**
+		 * Cancels a match: G5API ends it on the game server (if it answers) and frees the server.
+		 * The match's owner or a G5API admin.
+		 */
+		cancelMatch: (id: number) =>
+			call(
+				'GET',
+				'/matches/{match_id}/cancel',
+				() => client.GET('/matches/{match_id}/cancel', { params: { path: { match_id: id } } }),
+				() => true as const
+			)
 	};
 }
 

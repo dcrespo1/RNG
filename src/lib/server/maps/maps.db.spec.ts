@@ -79,21 +79,21 @@ describe('map pool', () => {
 	});
 
 	it('adds maps with validation', async () => {
-		expect(await addMap(db, { name: 'De Train', displayName: 'Train' })).toEqual({
+		expect(await addMap(db, { name: 'De Thera', displayName: 'Thera' })).toEqual({
 			ok: false,
 			error: 'bad_name'
 		});
-		expect(await addMap(db, { name: 'de_train', displayName: '' })).toEqual({
+		expect(await addMap(db, { name: 'de_thera', displayName: '' })).toEqual({
 			ok: false,
 			error: 'bad_display_name'
 		});
-		ok(await addMap(db, { name: 'DE_TRAIN', displayName: 'Train', active: true }));
-		expect(await addMap(db, { name: 'de_train', displayName: 'Train' })).toEqual({
+		ok(await addMap(db, { name: 'DE_THERA', displayName: 'Thera', active: true }));
+		expect(await addMap(db, { name: 'de_thera', displayName: 'Thera' })).toEqual({
 			ok: false,
 			error: 'duplicate'
 		});
 		const pool = await listMaps(db);
-		expect(pool.at(-1)).toMatchObject({ name: 'de_train', active: true, wingman: false });
+		expect(pool.at(-1)).toMatchObject({ name: 'de_thera', active: true, wingman: false });
 	});
 
 	it('toggles pools and renames', async () => {

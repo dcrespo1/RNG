@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { LobbySnapshot } from '../../lobby/types';
-import { checkLaunchable, mapSide, matchPayload, teamPayload } from './launch-payload';
+import {
+	checkLaunchable,
+	mapSide,
+	matchPayload,
+	serverTeamName,
+	teamPayload
+} from './launch-payload';
 
 const map = (name: string, side: 'ct' | 't' | 'knife', sideTeam: 1 | 2 | null = null) => ({
 	id: name.length,
@@ -75,6 +81,14 @@ describe('payloads', () => {
 				'76561198000000804': { name: 'p04', captain: 0, coach: 0 }
 			}
 		});
+	});
+
+	it("team names: the lobby's name, kept to what MatchZy shows, never empty", () => {
+		expect(serverTeamName('Los Pollos', 1)).toBe('Los Pollos');
+		expect(serverTeamName('team_Dylan-2', 2)).toBe('team_Dylan-2');
+		expect(serverTeamName('Ñandú  "B" #1!', 1)).toBe('Ñandú B 1');
+		expect(serverTeamName('🔥🔥', 1)).toBe('Team A');
+		expect(serverTeamName(undefined, 2)).toBe('Team B');
 	});
 
 	it('match: maps in veto order with sides, veto off, spectators and team size', () => {

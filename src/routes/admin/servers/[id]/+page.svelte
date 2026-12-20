@@ -58,7 +58,8 @@
 		<section class="grid max-w-xl gap-2 rounded-lg border border-red-900/60 p-4">
 			<h2 class="font-semibold">Delete</h2>
 			<p class="text-sm text-neutral-400">
-				Removes the server from G5API and from RNG. G5API refuses while a match is using it.
+				Removes the server from G5API and from RNG. G5API refuses while a match is using it: if the
+				match is over but the server still shows as in use, press Free on the server list first.
 			</p>
 			<form
 				method="POST"

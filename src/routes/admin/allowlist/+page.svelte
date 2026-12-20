@@ -4,6 +4,13 @@
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
+
+	/** The SteamID64 of the row being edited. */
+	let editing = $state<string | null>(null);
+	$effect(() => {
+		// A failed save keeps the row open; a successful one closes it.
+		if (form?.action === 'update') editing = 'editing' in form ? (form.editing ?? null) : null;
+	});
 </script>
 
 <svelte:head>
@@ -65,30 +72,103 @@
 		</thead>
 		<tbody>
 			{#each data.entries as e (e.steamId)}
-				<tr class="border-t border-neutral-800" data-testid="allow-row-{e.steamId}">
-					<td class="py-2">
-						<span class="flex items-center gap-2">
-							<Avatar src={e.avatarUrl} name={e.personaName ?? '?'} size={24} />
-							{e.personaName ?? '—'}
-							{#if e.isAdmin}
-								<span class="rounded bg-amber-900 px-1.5 text-xs text-amber-200">admin</span>
-							{/if}
-						</span>
-					</td>
-					<td class="py-2 font-mono">{e.steamId}</td>
-					<td class="py-2 text-neutral-400">{e.note ?? ''}</td>
-					<td class="py-2 text-neutral-400">
-						{e.lastLoginAt ? e.lastLoginAt.toLocaleDateString() : 'never'}
-					</td>
-					<td class="py-2 text-right">
-						{#if e.steamId !== data.me}
-							<form method="POST" action="?/remove" use:enhance>
+				{#if editing === e.steamId}
+					<tr class="border-t border-neutral-800" data-testid="allow-edit-{e.steamId}">
+						<td colspan="5" class="py-3">
+							<form
+								method="POST"
+								action="?/update"
+								use:enhance
+								class="grid gap-3 sm:grid-cols-[1fr_1fr_auto_auto_auto] sm:items-end"
+							>
 								<input type="hidden" name="steamId" value={e.steamId} />
-								<button class="text-red-400 hover:text-red-300">Remove</button>
+								<label class="grid gap-1 text-sm">
+									SteamID64
+									<input
+										name="newSteamId"
+										required
+										value={e.steamId}
+										disabled={e.steamId === data.me}
+										class="rounded-md border-neutral-700 bg-neutral-900 font-mono disabled:opacity-60"
+									/>
+									{#if e.steamId === data.me}
+										<input type="hidden" name="newSteamId" value={e.steamId} />
+									{/if}
+								</label>
+								<label class="grid gap-1 text-sm">
+									Note
+									<input
+										name="note"
+										value={e.note ?? ''}
+										class="rounded-md border-neutral-700 bg-neutral-900"
+									/>
+								</label>
+								<label class="flex items-center gap-2 pb-2 text-sm">
+									<input
+										type="checkbox"
+										name="isAdmin"
+										checked={e.isAdmin}
+										disabled={e.steamId === data.me}
+										class="rounded border-neutral-700 bg-neutral-900"
+									/>
+									Site admin
+									{#if e.steamId === data.me}
+										<input type="hidden" name="isAdmin" value="on" />
+									{/if}
+								</label>
+								<button class="rounded-md bg-neutral-100 px-4 py-2 font-semibold text-neutral-900">
+									Save
+								</button>
+								<button
+									type="button"
+									onclick={() => (editing = null)}
+									class="rounded-md bg-neutral-800 px-4 py-2 hover:bg-neutral-700"
+								>
+									Cancel
+								</button>
 							</form>
-						{/if}
-					</td>
-				</tr>
+							<p class="mt-2 text-xs text-neutral-500">
+								Changing the SteamID64 signs the old account out. Admin changes apply on the next
+								page load.
+							</p>
+						</td>
+					</tr>
+				{:else}
+					<tr class="border-t border-neutral-800" data-testid="allow-row-{e.steamId}">
+						<td class="py-2">
+							<span class="flex items-center gap-2">
+								<Avatar src={e.avatarUrl} name={e.personaName ?? '?'} size={24} />
+								{e.personaName ?? '—'}
+								{#if e.isAdmin}
+									<span class="rounded bg-amber-900 px-1.5 text-xs text-amber-200">admin</span>
+								{/if}
+							</span>
+						</td>
+						<td class="py-2 font-mono">{e.steamId}</td>
+						<td class="py-2 text-neutral-400">{e.note ?? ''}</td>
+						<td class="py-2 text-neutral-400">
+							{e.lastLoginAt ? e.lastLoginAt.toLocaleDateString() : 'never'}
+						</td>
+						<td class="py-2 text-right">
+							<span class="flex justify-end gap-3">
+								<button
+									type="button"
+									onclick={() => (editing = e.steamId)}
+									aria-label="Edit {e.steamId}"
+									class="text-neutral-300 hover:text-neutral-100"
+								>
+									Edit
+								</button>
+								{#if e.steamId !== data.me}
+									<form method="POST" action="?/remove" use:enhance>
+										<input type="hidden" name="steamId" value={e.steamId} />
+										<button class="text-red-400 hover:text-red-300">Remove</button>
+									</form>
+								{/if}
+							</span>
+						</td>
+					</tr>
+				{/if}
 			{/each}
 		</tbody>
 	</table>

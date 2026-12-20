@@ -2,7 +2,12 @@ import { fail, redirect } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { requireAdmin } from '#lib/server/auth/index.js';
 import { connectionView, g5api, g5Connection } from '#lib/server/g5api/index.js';
-import { formValues, registerForm, registerServer } from '#lib/server/servers/service.js';
+import {
+	formValues,
+	registerForm,
+	registerServer,
+	ServerConflict
+} from '#lib/server/servers/service.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, cookies }) => {
@@ -30,7 +35,7 @@ export const actions: Actions = {
 		try {
 			result = await registerServer(db, g5api(conn.session)!, parsed.data);
 		} catch (e) {
-			return fail(502, { values, error: (e as Error).message });
+			return fail(e instanceof ServerConflict ? 409 : 502, { values, error: (e as Error).message });
 		}
 		const q = new URLSearchParams();
 		if (result.id !== null) q.set('registered', String(result.id));

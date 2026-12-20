@@ -19,6 +19,15 @@ export function g5api(session: string, opts: G5ApiOptions = {}): G5Api | null {
 	return createG5Api({ baseUrl: G5API_URL, session }, opts);
 }
 
+/**
+ * A client without anyone's session, for G5API's public endpoints only (GET /matches): lets RNG
+ * show every member which servers are busy without asking them to connect to G5API.
+ */
+export function g5apiPublic(opts: G5ApiOptions = {}): G5Api | null {
+	if (!G5API_URL) return null;
+	return createG5Api({ baseUrl: G5API_URL, session: null }, opts);
+}
+
 /** Where browsers start G5API's Steam sign-in. */
 export function g5LoginUrl(): string | null {
 	const base = G5API_PUBLIC_URL ?? G5API_URL;

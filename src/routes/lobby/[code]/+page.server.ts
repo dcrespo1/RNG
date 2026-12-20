@@ -34,6 +34,7 @@ import { listMaps } from '#lib/server/maps/service.js';
 import {
 	connectionView,
 	g5api,
+	g5apiPublic,
 	g5Connection,
 	type G5Api,
 	type G5Connection,
@@ -48,30 +49,31 @@ export const load: PageServerLoad = async ({ locals, params, url, cookies }) => 
 	const lobby = await lobbyFromParam(params.code);
 	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
 	if (params.code !== lobby.code) redirect(308, `/lobby/${lobby.code}`);
-	// G5API is asked as the viewer's own G5API account, and only while the lobby can still launch.
 	const live = lobby.state !== 'launched' && lobby.state !== 'cancelled';
-	const conn = live ? await g5Connection(cookies, me.steamId) : null;
+	// Only the lobby admin's launch screen acts as a G5API account (their own); the server panel
+	// asks G5API anonymously, so other members never need to connect.
+	const launching = lobby.state === 'ready' && lobby.adminSteamId === me.steamId;
+	const conn = launching ? await g5Connection(cookies, me.steamId) : null;
 	const api = conn?.status === 'connected' ? g5api(conn.session) : null;
 	return {
 		lobby,
 		me: me.steamId,
 		testPlayers: TEST_PLAYERS,
 		mapPool: await listMaps(db),
-		servers: live ? await serverPanel(conn!, api) : null,
+		servers: live ? await serverPanel() : null,
 		launch: await launchInfo(lobby, me.steamId, conn, api)
 	};
 };
 
 /**
- * Which game servers this lobby could launch on: the ones site admins enabled and, when the
- * viewer is connected to G5API, whether each is free right now.
+ * Which game servers this lobby could launch on: the ones site admins enabled, and whether each
+ * is free right now (from G5API's public match list, no G5API sign-in needed).
  */
-async function serverPanel(conn: G5Connection, api: G5Api | null) {
-	const view = { connection: connectionView(conn), error: null as string | null };
+async function serverPanel() {
 	try {
-		return { ...view, list: await lobbyServers(db, api) };
+		return { list: await lobbyServers(db, g5apiPublic()), error: null as string | null };
 	} catch (e) {
-		return { ...view, list: await lobbyServers(db, null), error: (e as Error).message };
+		return { list: await lobbyServers(db, null), error: (e as Error).message };
 	}
 }
 

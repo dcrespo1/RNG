@@ -1,6 +1,6 @@
 // Veto service against a real Postgres: who may act, timers, team votes, replay from veto_steps.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { createDb } from '../db/client';
 import { lobbies, maps, users } from '../db/schema';
 import { VETO_STEP_SECONDS, type LobbySnapshot } from '../../lobby/types';
@@ -331,6 +331,11 @@ describe('team vote (random lobbies)', () => {
 	});
 
 	it('Wingman: teams alternate bans over the Wingman pool until one map is left', async () => {
+		// A 4-map Wingman pool keeps the sequence short.
+		await db
+			.update(maps)
+			.set({ wingman: false })
+			.where(inArray(maps.name, ['de_cbble', 'de_debris', 'de_eldorado', 'de_poseidon']));
 		const id = await vetoLobby({ mode: 'random', wingman: true });
 		ok(await startVeto(db, id, ADMIN, { now: T0, rng: heads }));
 		let s = await snap(id);

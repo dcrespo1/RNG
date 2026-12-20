@@ -66,15 +66,10 @@ test('the lobby shows which offered servers are free', async ({ browser }) => {
 		site.getByTestId('server-0').getByRole('button', { name: /^Disable / })
 	).toBeVisible();
 
-	// Bob isn't connected to G5API: the server is listed, but RNG can't ask whether it's free.
+	// Bob never connected to G5API, yet he sees whether it's free (from G5API's public match list).
 	await bob.getByRole('button', { name: 'Refresh' }).click();
 	const status = bob.getByTestId('server-status');
-	await expect(status.getByTestId('lobby-server-0')).toContainText('Status unknown');
-	await expect(status.getByTestId('g5-connection')).toContainText('see which servers are free');
-
-	// Connected, he sees its state in G5API.
-	await connectG5(bob, E2E.member.steamId);
-	await expect(bob).toHaveURL(/\/lobby\/[A-Z0-9]{6}$/);
 	await expect(status.getByTestId('lobby-server-0')).toContainText(/Free|In use/);
 	await expect(status.getByTestId('servers-free')).toBeVisible();
+	await expect(status.getByTestId('g5-connection')).toHaveCount(0);
 });

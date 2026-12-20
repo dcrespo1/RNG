@@ -18,6 +18,7 @@
 		type TeamNo
 	} from '#lib/lobby/types.js';
 	import { isTestPlayer } from '#lib/lobby/test-players.js';
+	import { copyText } from '#lib/clipboard.js';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -43,7 +44,6 @@
 	const serverBadge = {
 		free: ['Free', 'bg-emerald-900 text-emerald-100'],
 		in_use: ['In use', 'bg-neutral-800 text-neutral-300'],
-		missing: ['Not in G5API', 'bg-amber-900 text-amber-100'],
 		unknown: ['Status unknown', 'bg-neutral-800 text-neutral-400']
 	} as const;
 
@@ -124,7 +124,10 @@
 	);
 	async function copyConnect() {
 		if (!connectCommand) return;
-		await navigator.clipboard.writeText(connectCommand);
+		if (!(await copyText(connectCommand))) {
+			window.prompt('Copy the connect command:', connectCommand);
+			return;
+		}
 		copiedConnect = true;
 		setTimeout(() => (copiedConnect = false), 1500);
 	}
@@ -148,7 +151,10 @@
 	const shareUrl = $derived(`${page.url.origin}/lobby/${lobby.code}`);
 	let copied = $state(false);
 	async function copyLink() {
-		await navigator.clipboard.writeText(shareUrl);
+		if (!(await copyText(shareUrl))) {
+			window.prompt('Copy the invite link:', shareUrl);
+			return;
+		}
 		copied = true;
 		setTimeout(() => (copied = false), 1500);
 	}
@@ -641,7 +647,7 @@
 		<section class="grid gap-3" data-testid="server-status">
 			<div class="flex flex-wrap items-center gap-3">
 				<h2 class="text-lg font-semibold">Game servers</h2>
-				{#if data.servers.connection.status === 'connected' && list.length}
+				{#if list.length && list.every((x) => x.state !== 'unknown')}
 					<span
 						class="rounded px-2 py-0.5 text-xs {free
 							? 'bg-emerald-900 text-emerald-100'
@@ -684,12 +690,6 @@
 				<p role="alert" class="text-sm text-red-300">
 					Couldn't ask G5API which are free: {data.servers.error}
 				</p>
-			{/if}
-			{#if list.length && data.servers.connection.status !== 'connected'}
-				<G5Connect
-					connection={data.servers.connection}
-					reason="Connect to G5API to see which servers are free (the lobby admin needs it to launch)."
-				/>
 			{/if}
 		</section>
 	{/if}

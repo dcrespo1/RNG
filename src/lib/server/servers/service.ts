@@ -7,9 +7,51 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '#lib/server/db/client.js';
 import { gameServers } from '#lib/server/db/schema.js';
-import type { G5Api, G5Server, G5SessionUser } from '#lib/server/g5api/client.js';
+import type { G5Api, G5Match, G5Server, G5SessionUser } from '#lib/server/g5api/client.js';
 
 const flag = (v: unknown) => v === 1 || v === true;
+
+/** A request RNG refuses, or G5API can't carry out, for a reason the site admin can fix. */
+export class ServerConflict extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ServerConflict';
+	}
+}
+
+const sameHost = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The server already registered at host:port, if this G5API user can see its address. G5API
+ * only returns addresses of a user's own servers (and every server to G5API admins), so the
+ * list is merged with /servers/myservers.
+ */
+export async function findDuplicate(
+	api: G5Api,
+	host: string,
+	port: number,
+	exceptId?: number
+): Promise<G5Server | null> {
+	const [all, mine] = await Promise.all([api.listServers(), api.listMyServers()]);
+	return (
+		[...all, ...mine].find(
+			(s) =>
+				s.id !== exceptId &&
+				s.port === port &&
+				typeof s.ip_string === 'string' &&
+				sameHost(s.ip_string, host)
+		) ?? null
+	);
+}
+
+async function refuseDuplicate(api: G5Api, host: string, port: number, exceptId?: number) {
+	const dup = await findDuplicate(api, host, port, exceptId);
+	if (dup) {
+		throw new ServerConflict(
+			`${host}:${port} is already registered as "${dup.display_name ?? `Server ${dup.id}`}" (#${dup.id}).`
+		);
+	}
+}
 const port = z.coerce.number().int().min(1).max(65535);
 
 /** IPv4, IPv6 or a DNS name: whatever G5API's RCON client can reach. */
@@ -77,6 +119,7 @@ export async function registerServer(
 	api: G5Api,
 	input: RegisterInput
 ): Promise<{ id: number | null; reachable: boolean }> {
+	await refuseDuplicate(api, input.host, input.port);
 	const { id: created } = await api.createServer({
 		display_name: input.name,
 		ip_string: input.host,
@@ -130,6 +173,7 @@ export async function editableServer(
 
 /** Updates the server in G5API (making it public) and keeps RNG's display name in step. */
 export async function updateServer(db: Db, api: G5Api, id: number, input: UpdateInput) {
+	await refuseDuplicate(api, input.host, input.port, id);
 	await api.updateServer(id, {
 		display_name: input.name,
 		ip_string: input.host,
@@ -147,7 +191,61 @@ export async function updateServer(db: Db, api: G5Api, id: number, input: Update
 /** Deletes the server in G5API, then forgets it in RNG. */
 export async function deleteServer(db: Db, api: G5Api, id: number) {
 	await api.deleteServer(id);
+	await forgetServer(db, id);
+}
+
+/** Stops offering the server to lobbies and drops it from RNG's list; G5API keeps it. */
+export async function forgetServer(db: Db, id: number) {
 	await db.delete(gameServers).where(eq(gameServers.g5ServerId, id));
+}
+
+/**
+ * Removes a server from /admin/servers. If this G5API user may manage it, it is deleted in G5API
+ * too (G5API refuses while it is in use); a server owned by someone else, or one G5API no longer
+ * has, is only forgotten by RNG.
+ */
+export async function removeServer(
+	db: Db,
+	api: G5Api,
+	me: G5SessionUser,
+	id: number
+): Promise<'deleted' | 'forgotten'> {
+	const server = (await api.listServers()).find((s) => s.id === id);
+	if (!server || !canManage(server, me)) {
+		await forgetServer(db, id);
+		return 'forgotten';
+	}
+	if (flag(server.in_use)) {
+		throw new ServerConflict(
+			'G5API says a match is using this server. Free it first, then remove it.'
+		);
+	}
+	await deleteServer(db, api, id);
+	return 'deleted';
+}
+
+/** Is this G5API match still open (not finished, cancelled or forfeited)? */
+const isOpen = (m: G5Match) => !m.end_time && !flag(m.cancelled) && !flag(m.forfeit);
+
+/**
+ * Frees a server G5API still marks as in use: cancels every open G5API match on it. G5API only
+ * frees a server when the plugin reports the series' end (or the match is cancelled), so a match
+ * ended in-game without that report (e.g. an admin's .endmatch on some MatchZy versions), or one
+ * that never started, keeps the server "in use" for good. Cancelling ends the match on the server
+ * too, if one is still loaded. Needs the match's owner or a G5API admin.
+ */
+export async function freeServer(api: G5Api, id: number): Promise<number[]> {
+	const open = (await api.listMatches()).filter(
+		(m): m is G5Match & { id: number } =>
+			typeof m.id === 'number' && m.server_id === id && isOpen(m)
+	);
+	if (!open.length) {
+		throw new ServerConflict(
+			'G5API has no open match on this server, so there is nothing for RNG to cancel. G5API offers no other way to free it; ask a G5API admin to clear game_server.in_use.'
+		);
+	}
+	for (const m of open) await api.cancelMatch(m.id);
+	return open.map((m) => m.id);
 }
 
 export async function setServerEnabled(
@@ -216,13 +314,24 @@ export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promi
 export type LobbyServer = {
 	id: number;
 	name: string;
-	/** unknown: the viewer isn't connected to G5API, so RNG can't ask. */
-	state: 'free' | 'in_use' | 'unknown' | 'missing';
+	/** unknown: G5API isn't configured or couldn't be asked. */
+	state: 'free' | 'in_use' | 'unknown';
 };
 
+/** The G5API server ids that have an open (not finished, cancelled or forfeited) match. */
+export async function busyServerIds(api: G5Api): Promise<Set<number>> {
+	return new Set(
+		(await api.listMatches())
+			.filter((m) => isOpen(m) && typeof m.server_id === 'number')
+			.map((m) => m.server_id as number)
+	);
+}
+
 /**
- * The servers site admins offer to lobbies, and (when the viewer is connected to G5API) which of
- * them are free right now.
+ * The servers site admins offer to lobbies, and which of them are free right now. Asked with an
+ * anonymous client (G5API's public match list), so members needn't connect to G5API: a server is
+ * in use while a match on it is open, which is what G5API's own in_use flag tracks (G5API sets it
+ * when a match is loaded and clears it when the match ends or is cancelled).
  */
 export async function lobbyServers(db: Db, api: G5Api | null): Promise<LobbyServer[]> {
 	const enabled = await db
@@ -230,15 +339,10 @@ export async function lobbyServers(db: Db, api: G5Api | null): Promise<LobbyServ
 		.from(gameServers)
 		.where(eq(gameServers.enabled, true))
 		.orderBy(gameServers.displayName);
-	if (!api)
-		return enabled.map((s) => ({ id: s.g5ServerId, name: s.displayName, state: 'unknown' }));
-	const listed = new Map((await api.listServers()).map((s) => [s.id, s]));
-	return enabled.map((k) => {
-		const s = listed.get(k.g5ServerId);
-		return {
-			id: k.g5ServerId,
-			name: s?.display_name ?? k.displayName,
-			state: !s ? 'missing' : flag(s.in_use) ? 'in_use' : 'free'
-		};
-	});
+	const busy = api ? await busyServerIds(api) : null;
+	return enabled.map((s) => ({
+		id: s.g5ServerId,
+		name: s.displayName,
+		state: !busy ? 'unknown' : busy.has(s.g5ServerId) ? 'in_use' : 'free'
+	}));
 }

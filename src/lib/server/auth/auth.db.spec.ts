@@ -4,7 +4,14 @@ import { eq } from 'drizzle-orm';
 import { createDb } from '../db/client';
 import { sessions, users } from '../db/schema';
 import { TEST_DATABASE_URL, truncateAll } from '../../../../tests/support/test-db';
-import { addAllowed, isAllowed, removeAllowed, seedAdminsIfEmpty } from './allowlist';
+import {
+	addAllowed,
+	isAllowed,
+	listAllowed,
+	removeAllowed,
+	seedAdminsIfEmpty,
+	updateAllowed
+} from './allowlist';
 import { completeLogin } from './login';
 import { SESSION_TTL_MS, hashToken, validateSession } from './sessions';
 
@@ -93,6 +100,48 @@ describe('allow-list', () => {
 		expect(await removeAllowed(db, ADMIN, MEMBER)).toEqual({ ok: false, error: 'last_admin' });
 		expect(await removeAllowed(db, STRANGER, ADMIN)).toEqual({ ok: false, error: 'not_listed' });
 		expect(await isAllowed(db, ADMIN)).toBe(true);
+	});
+
+	it('edits note and admin flag in place; admin status applies to live sessions', async () => {
+		const token = (await completeLogin(db, MEMBER, null))!.token;
+		expect(
+			await updateAllowed(db, MEMBER, { steamId: MEMBER, note: ' Carl ', isAdmin: true }, ADMIN)
+		).toEqual({ ok: true });
+		expect((await validateSession(db, token))?.user.isAdmin).toBe(true);
+		const row = (await listAllowed(db)).find((e) => e.steamId === MEMBER)!;
+		expect(row).toMatchObject({ note: 'Carl', isAdmin: true });
+		expect(
+			await updateAllowed(db, MEMBER, { steamId: MEMBER, note: '', isAdmin: false }, ADMIN)
+		).toEqual({ ok: true });
+		expect((await validateSession(db, token))?.user.isAdmin).toBe(false);
+		expect((await listAllowed(db)).find((e) => e.steamId === MEMBER)!.note).toBeNull();
+	});
+
+	it('changing the SteamID64 moves the entry and signs the old account out', async () => {
+		const token = (await completeLogin(db, MEMBER, null))!.token;
+		expect(
+			await updateAllowed(db, MEMBER, { steamId: STRANGER, note: 'new', isAdmin: false }, ADMIN)
+		).toEqual({ ok: true });
+		expect(await isAllowed(db, MEMBER)).toBe(false);
+		expect(await isAllowed(db, STRANGER)).toBe(true);
+		expect(await validateSession(db, token)).toBeNull();
+	});
+
+	it('edits: no duplicates, no locking yourself or the site out', async () => {
+		const edit = (steamId: string, isAdmin: boolean, target = MEMBER, actor = ADMIN) =>
+			updateAllowed(db, target, { steamId, isAdmin }, actor);
+		expect(await edit(ADMIN, false)).toEqual({ ok: false, error: 'already_listed' });
+		expect(await edit(MEMBER, false, STRANGER)).toEqual({ ok: false, error: 'not_listed' });
+		expect(await edit(STRANGER, true, ADMIN)).toEqual({ ok: false, error: 'self' });
+		expect(await edit(ADMIN, false, ADMIN)).toEqual({ ok: false, error: 'self' });
+		expect(await edit(ADMIN, false, ADMIN, MEMBER)).toEqual({ ok: false, error: 'last_admin' });
+		// The acting admin may still edit their own note.
+		expect(
+			await updateAllowed(db, ADMIN, { steamId: ADMIN, note: 'me', isAdmin: true }, ADMIN)
+		).toEqual({ ok: true });
+		// With a second admin, the first can be demoted by the other.
+		expect(await edit(MEMBER, true)).toEqual({ ok: true });
+		expect(await edit(ADMIN, false, ADMIN, MEMBER)).toEqual({ ok: true });
 	});
 
 	it('seeds admins only when the list is empty', async () => {

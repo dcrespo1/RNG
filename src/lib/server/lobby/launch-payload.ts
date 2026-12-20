@@ -10,10 +10,22 @@ const playersOf = (lobby: LobbySnapshot, team: TeamNo) =>
 /** G5API spectator/team entries can't contain ";" in names (it separates id and name). */
 const clean = (name: string) => name.replace(/[;\r\n]/g, ' ').trim() || 'player';
 
+/**
+ * The team name as the game server will show it. MatchZy keeps only letters, digits, spaces, "_"
+ * and "-" (RemoveSpecialCharacters), and an empty name would leave the team unnamed in-game.
+ */
+export function serverTeamName(name: string | undefined, team: TeamNo): string {
+	const kept = (name ?? '')
+		.replace(/[^\p{L}0-9 _-]/gu, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return kept || (team === 1 ? 'Team A' : 'Team B');
+}
+
 /** A fresh team per match: the roster keyed by SteamID64, the draft captain marked. */
 export function teamPayload(lobby: LobbySnapshot, team: TeamNo): G5TeamInput {
 	return {
-		name: lobby.teams?.[team] ?? (team === 1 ? 'Team A' : 'Team B'),
+		name: serverTeamName(lobby.teams?.[team], team),
 		public_team: 0,
 		auth_name: Object.fromEntries(
 			playersOf(lobby, team).map((p) => [

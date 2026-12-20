@@ -71,6 +71,58 @@ export async function removeAllowed(
 	});
 }
 
+/**
+ * Edits an allow-list entry: its note, its site-admin flag, and its SteamID64. Admin status is
+ * read from the list on every request, so a change applies at once. Changing the SteamID64 ends
+ * the old account's sessions (it is no longer on the list). The acting admin can't change their
+ * own SteamID64 or admin flag, and the last admin can't be demoted, so the site can't be locked out.
+ */
+export async function updateAllowed(
+	db: Db,
+	steamId: string,
+	changes: { steamId: string; note?: string | null; isAdmin: boolean },
+	actingSteamId: string
+): Promise<{ ok: true } | { ok: false; error: AllowlistError }> {
+	return db.transaction(async (tx) => {
+		const [target] = await tx
+			.select({ isAdmin: allowedUsers.isAdmin })
+			.from(allowedUsers)
+			.where(eq(allowedUsers.steamId, steamId))
+			.for('update');
+		if (!target) return { ok: false as const, error: 'not_listed' as const };
+		const renamed = changes.steamId !== steamId;
+		if (steamId === actingSteamId && (renamed || !changes.isAdmin)) {
+			return { ok: false as const, error: 'self' as const };
+		}
+		if (target.isAdmin && !changes.isAdmin) {
+			const admins = await tx
+				.select({ steamId: allowedUsers.steamId })
+				.from(allowedUsers)
+				.where(eq(allowedUsers.isAdmin, true))
+				.for('update');
+			if (admins.length <= 1) return { ok: false as const, error: 'last_admin' as const };
+		}
+		if (renamed) {
+			const [taken] = await tx
+				.select({ steamId: allowedUsers.steamId })
+				.from(allowedUsers)
+				.where(eq(allowedUsers.steamId, changes.steamId));
+			if (taken) return { ok: false as const, error: 'already_listed' as const };
+		}
+		await tx
+			.update(allowedUsers)
+			.set({
+				steamId: changes.steamId,
+				note: changes.note?.trim() || null,
+				isAdmin: changes.isAdmin,
+				updatedAt: new Date()
+			})
+			.where(eq(allowedUsers.steamId, steamId));
+		if (renamed) await tx.delete(sessions).where(eq(sessions.steamId, steamId));
+		return { ok: true as const };
+	});
+}
+
 /** First boot: when the allow-list is empty, seed it with the ADMIN_STEAM_IDS as admins. */
 export async function seedAdminsIfEmpty(db: Db, adminIds: string[]): Promise<number> {
 	if (!adminIds.length) return 0;

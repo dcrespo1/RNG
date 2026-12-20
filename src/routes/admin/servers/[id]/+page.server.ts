@@ -7,6 +7,7 @@ import {
 	deleteServer,
 	editableServer,
 	formValues,
+	ServerConflict,
 	updateForm,
 	updateServer,
 	type EditableServer
@@ -61,7 +62,7 @@ export const actions: Actions = {
 		try {
 			await updateServer(db, g5api(conn.session)!, id, parsed.data);
 		} catch (e) {
-			return fail(502, { values, error: (e as Error).message });
+			return fail(e instanceof ServerConflict ? 409 : 502, { values, error: (e as Error).message });
 		}
 		redirect(303, '/admin/servers');
 	},

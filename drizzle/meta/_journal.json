@@ -57,6 +57,13 @@
       "when": 1797209087977,
       "tag": "0007_launch",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797801339746,
+      "tag": "0008_map_pool_2026_12",
+      "breakpoints": true
     }
   ]
 }
