@@ -7,10 +7,12 @@ on:
     paths-ignore:
       - '**.md'
       - '.dockerignore'
+      - '.github/**'
   pull_request:
     paths-ignore:
       - '**.md'
       - '.dockeringore'
+      - '.github/**'
 
 jobs:
   ci:
