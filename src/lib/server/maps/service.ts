@@ -102,6 +102,40 @@ export async function updateMap(
 	return rows.length ? { ok: true } : fail('not_found');
 }
 
+/**
+ * Saves several maps' edits at once (the "Save all" button): all of them or, if any is invalid
+ * or missing, none.
+ */
+export async function updateMaps(
+	db: Db,
+	changes: { id: number; active?: boolean; wingman?: boolean; displayName?: string }[]
+): Promise<R> {
+	for (const c of changes) {
+		if (c.displayName !== undefined) {
+			c.displayName = c.displayName.trim();
+			if (!c.displayName || c.displayName.length > 32) return fail('bad_display_name');
+		}
+	}
+	const missing = new Error('missing map');
+	try {
+		await db.transaction(async (tx) => {
+			for (const { id, ...patch } of changes) {
+				const rows = await tx
+					.update(maps)
+					.set({ ...patch, updatedAt: new Date() })
+					.where(eq(maps.id, id))
+					.returning({ id: maps.id });
+				// Throwing rolls back the rows already updated.
+				if (!rows.length) throw missing;
+			}
+		});
+	} catch (e) {
+		if (e === missing) return fail('not_found');
+		throw e;
+	}
+	return { ok: true };
+}
+
 /** Swaps a map with its neighbour and renumbers the whole pool 0..n-1. */
 export async function moveMap(db: Db, id: number, dir: 'up' | 'down'): Promise<R> {
 	return db.transaction(async (tx) => {

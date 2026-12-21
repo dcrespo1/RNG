@@ -74,7 +74,8 @@ services:
       REDISURL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in stack/.env}@redis:6379
       REDISTTL: '86400'
       ADMINS: ${G5API_ADMINS:-}
-      SUPERADMINS: ${G5API_SUPERADMINS:-}
+      # Defaults to RNG's site admins: managing servers and freeing stuck ones needs it.
+      SUPERADMINS: ${G5API_SUPERADMINS:-${ADMIN_STEAM_IDS:-}}
       # Steam sign-in only. Local logins let anyone register an account claiming any SteamID64.
       LOCALLOGINS: 'false'
       UPLOADDEMOS: 'true'

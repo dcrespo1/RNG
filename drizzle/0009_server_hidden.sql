@@ -1,0 +1,1 @@
+ALTER TABLE "game_servers" ADD COLUMN "hidden" boolean DEFAULT false NOT NULL;

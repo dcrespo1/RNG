@@ -148,6 +148,12 @@
 	});
 	const removed = $derived(wasMember && !me && lobby.state !== 'cancelled');
 
+	/** Team name boxes: typed but unsaved, being saved, or just saved. */
+	let renaming = $state<Record<TeamNo, 'idle' | 'dirty' | 'saving' | 'saved'>>({
+		1: 'idle',
+		2: 'idle'
+	});
+
 	const shareUrl = $derived(`${page.url.origin}/lobby/${lobby.code}`);
 	let copied = $state(false);
 	async function copyLink() {
@@ -209,7 +215,19 @@
 	>
 		{#if amAdmin && lobby.state !== 'cancelled'}
 			{#key name}
-				<form method="POST" action="?/rename" use:enhance class="flex gap-2">
+				<form
+					method="POST"
+					action="?/rename"
+					use:enhance={() => {
+						renaming[t] = 'saving';
+						return async ({ result, update }) => {
+							await update({ reset: false });
+							renaming[t] = result.type === 'success' ? 'saved' : 'idle';
+							if (result.type === 'success') setTimeout(() => (renaming[t] = 'idle'), 2000);
+						};
+					}}
+					class="flex items-center gap-2"
+				>
 					<input type="hidden" name="team" value={t} />
 					<label class="sr-only" for="team-name-{t}">Name of team {t}</label>
 					<input
@@ -218,9 +236,19 @@
 						value={name}
 						maxlength={TEAM_NAME_MAX}
 						required
-						class="min-w-0 flex-1 rounded-md border-transparent bg-transparent px-1 text-lg font-semibold hover:border-neutral-700 focus:border-neutral-600"
+						title="Team name, as the game server shows it"
+						oninput={() => (renaming[t] = 'dirty')}
+						onchange={(e) => e.currentTarget.form?.requestSubmit()}
+						class="min-w-0 flex-1 rounded-md border-neutral-800 bg-transparent px-2 text-lg font-semibold hover:border-neutral-700 focus:border-neutral-600"
 					/>
-					<button class="text-sm text-neutral-400 hover:text-neutral-100">Rename</button>
+					<button
+						class="rounded-md px-2 py-1 text-sm {renaming[t] === 'dirty'
+							? 'bg-sky-500 font-semibold text-sky-950'
+							: 'text-neutral-400 hover:text-neutral-100'}"
+						data-testid="rename-{t}"
+					>
+						{renaming[t] === 'saving' ? 'Saving…' : renaming[t] === 'saved' ? 'Saved' : 'Save'}
+					</button>
 				</form>
 			{/key}
 		{:else}

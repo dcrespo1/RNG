@@ -335,6 +335,14 @@ describe('servers', () => {
 			[8, false, true, false],
 			[3, true, false, true]
 		]);
-		expect(await db.select().from(gameServers)).toHaveLength(2);
+		// Listing records the addresses it sees (for duplicate checks) without offering anything new.
+		const rows = await db.select().from(gameServers);
+		expect(
+			rows
+				.filter((r) => r.enabled)
+				.map((r) => r.g5ServerId)
+				.sort()
+		).toEqual([3, SERVER].sort());
+		expect(rows.find((r) => r.g5ServerId === 8)).toMatchObject({ enabled: false });
 	});
 });

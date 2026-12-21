@@ -14,7 +14,8 @@ import {
 	moveMap,
 	seedMapsIfEmpty,
 	setMapImage,
-	updateMap
+	updateMap,
+	updateMaps
 } from './service';
 import { SEED_MAPS } from './seed';
 import { MAX_IMAGE_BYTES } from './rules';
@@ -104,6 +105,29 @@ describe('map pool', () => {
 			wingman: true,
 			displayName: 'Dust 2'
 		});
+	});
+
+	it('saves several maps at once, all or nothing', async () => {
+		const [dust, train] = [await idOf('de_dust2'), await idOf('de_train')];
+		const before = await listMaps(db);
+		// One bad row (a map that doesn't exist, or an empty name) and nothing is saved.
+		const edits = [
+			{ id: dust, active: false, wingman: false, displayName: 'Dust II' },
+			{ id: train, active: true, wingman: true, displayName: 'Train' }
+		];
+		expect(await updateMaps(db, [...edits, { id: 9999, active: true }])).toEqual({
+			ok: false,
+			error: 'not_found'
+		});
+		expect(await updateMaps(db, [...edits, { id: train, displayName: '  ' }])).toEqual({
+			ok: false,
+			error: 'bad_display_name'
+		});
+		expect(await listMaps(db)).toEqual(before);
+		ok(await updateMaps(db, edits));
+		const after = await listMaps(db);
+		expect(after.find((m) => m.id === dust)).toMatchObject({ active: false, wingman: false });
+		expect(after.find((m) => m.id === train)).toMatchObject({ active: true, wingman: true });
 	});
 
 	it('reorders', async () => {

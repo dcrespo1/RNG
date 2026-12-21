@@ -9,6 +9,7 @@ import {
 	removeServer,
 	ServerConflict,
 	setServerEnabled,
+	unhideServer,
 	type AdminServer
 } from '#lib/server/servers/service.js';
 import type { Actions, PageServerLoad } from './$types';
@@ -84,6 +85,15 @@ export const actions: Actions = {
 		} catch (e) {
 			return fail(e instanceof ServerConflict ? 409 : 502, { error: (e as Error).message });
 		}
+	},
+
+	/** Puts a hidden server back on the list. */
+	unhide: async ({ locals, request }) => {
+		requireAdmin(locals);
+		const parsed = serverId.safeParse(Object.fromEntries(await request.formData()));
+		if (!parsed.success) return fail(400, { error: 'Invalid server.' });
+		await unhideServer(db, parsed.data.id);
+		return { ok: true };
 	},
 
 	/** Frees a server G5API still marks as in use, by cancelling the open match on it. */

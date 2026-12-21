@@ -64,6 +64,27 @@
       "when": 1797801339746,
       "tag": "0008_map_pool_2026_12",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797804409448,
+      "tag": "0009_server_hidden",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797806099814,
+      "tag": "0010_lobby_team_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797806186784,
+      "tag": "0011_server_address",
+      "breakpoints": true
     }
   ]
 }

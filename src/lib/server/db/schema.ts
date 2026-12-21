@@ -120,6 +120,12 @@ export const lobbies = pgTable(
 		wingman: boolean('wingman').notNull().default(false),
 		/** Draft only: the team whose captain picks first (coin flip at draft start). */
 		firstPick: integer('first_pick'),
+		/**
+		 * Team names the lobby admin chose. They outlive the teams themselves (reset, re-roll, a
+		 * player leaving), and replace the defaults whenever teams form.
+		 */
+		team1Name: text('team1_name'),
+		team2Name: text('team2_name'),
 		/** Veto only: the team that won the coin flip and acts as Team A. */
 		vetoTeamA: integer('veto_team_a'),
 		/** Veto only: the map pool, frozen when the veto starts (in pool order). */
@@ -255,6 +261,14 @@ export const gameServers = pgTable('game_servers', {
 	g5ServerId: integer('g5_server_id').primaryKey(),
 	displayName: text('display_name').notNull(),
 	enabled: boolean('enabled').notNull().default(false),
+	/** Removed from RNG's list by a site admin who can't delete it in G5API (not its owner). */
+	hidden: boolean('hidden').notNull().default(false),
+	/**
+	 * The server's address as last seen. G5API only shows addresses to a server's owner and G5API
+	 * admins, so RNG keeps its own copy to refuse registering the same server twice.
+	 */
+	host: text('host'),
+	port: integer('port'),
 	...timestamps
 });
 

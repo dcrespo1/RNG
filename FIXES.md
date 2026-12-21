@@ -25,6 +25,7 @@
 
 - You can add the same game server (idential ipv4 + port) multiple times. This shouldn't be allowed.
   - **Fixed (2026-12-20):** registering, or editing a server to, an address (host + port) that is already registered is refused, naming the existing server.
+  - **Fixed again (2026-12-20):** the first check missed servers owned by another G5API account, because G5API hides their address from non-admins. RNG now remembers every server's address itself and also treats a host name and its IP as the same server. A different port on the same IP is still allowed (one machine can run several CS2 servers).
 
 - Server marked on the website as 'In use', even though it doesn't appear to be in use. Manually connected to server and made sure match was ended (.endmatch command to MatchZy plugin). Tried toggling disable/enable on the 'Servers' page; the server still shows as in use. Restarted cs2 server, and it's still shown as 'in use'. Added it again as a separate server, and it seems to work fine now (still showing the original server entry as 'in use'.
   - Not sure what caused this. With the server added, again, I simulated a BO3 match, and after it was completed, the server now shows as 'free', again. The only idea I have for now is that _maybe_ the server before had a match started but was left for several hours without actually starting the match.
@@ -39,6 +40,7 @@
   - **Fixed (2026-12-20, option 1):** the lobby's Game servers panel no longer needs a G5API sign-in. RNG reads G5API's public match list and shows a server as in use while a match on it is still open. Only the lobby admin connects to G5API, on the launch screen, because the match is created as their G5API account.
 
 - Want to pass the team names which are defined in the lobby to the actual team names in the server.
+  - **Fixed (2026-12-20, second pass):** the name box only saved on Enter or the small Rename button, so a typed name could stay in the browser only; it now saves as soon as you leave the box and shows "Saved". Chosen names are also kept on the lobby, so a reset, re-roll or player leaving no longer throws them away.
   - **Checked (2026-12-20):** RNG already sends the lobby's team names (G5API team name → match config → MatchZy `mp_teamname_1/2`). MatchZy drops every character except letters, digits, spaces, `_` and `-`, so RNG now applies the same filter and falls back to Team A / Team B if nothing is left. If you saw different names in-game, note what the lobby showed and what the server showed.
 
 - Current Wingman maps: de_cbble, de_inferno, de_nuke, de_overpass, de_vertigo, de_debris, de_eldorado, de_poseidon
@@ -46,3 +48,6 @@
 
 - Current 5v5 maps: de_cbble, de_inferno, de_mirage, de_dust2, de_anubis, de_nuke, de_cache, de_vertigo, de_ancient, de_train, de_overpass, cs_office, cs_italy
   - **Done (2026-12-20):** all 13 are in the map pool. The 5v5 veto needs exactly 7 active maps, so the 7 that were active stay active and the new ones are added inactive: pick the active 7 at /admin/maps.
+
+- Maps page: a Save all button after enabling/disabling several maps.
+  - **Done (2026-12-20):** changed rows are marked "Unsaved", and a bar at the bottom shows how many changes are pending and the pool sizes (warning when the 5v5 pool isn't 7), with **Save all** and **Discard**. Save all saves every change at once, or none if one is invalid.

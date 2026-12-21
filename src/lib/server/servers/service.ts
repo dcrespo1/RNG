@@ -3,6 +3,7 @@
 // admins offer to lobbies; everything else about a server lives in G5API.
 //
 // RCON passwords pass through to G5API and are never stored, logged or sent to a browser.
+import { lookup } from 'node:dns/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '#lib/server/db/client.js';
@@ -19,39 +20,107 @@ export class ServerConflict extends Error {
 	}
 }
 
-const sameHost = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/** Resolves a host name to its IP addresses (an IP resolves to itself). */
+export type Resolve = (host: string) => Promise<string[]>;
+
+const systemResolve: Resolve = async (host) => {
+	try {
+		return (await lookup(host, { all: true })).map((a) => a.address);
+	} catch {
+		return [];
+	}
+};
+
+const norm = (host: string) => host.trim().toLowerCase().replace(/\.$/, '');
 
 /**
- * The server already registered at host:port, if this G5API user can see its address. G5API
- * only returns addresses of a user's own servers (and every server to G5API admins), so the
- * list is merged with /servers/myservers.
+ * The server already registered at host:port, if any. Two addresses match on the same port when
+ * the hosts are equal or resolve to a shared IP (a host name and its IP are the same server).
+ * Checks every address G5API shows this account (only owners and G5API admins see addresses), plus
+ * the addresses RNG recorded itself for servers G5API still has.
  */
 export async function findDuplicate(
+	db: Db,
 	api: G5Api,
 	host: string,
 	port: number,
-	exceptId?: number
-): Promise<G5Server | null> {
-	const [all, mine] = await Promise.all([api.listServers(), api.listMyServers()]);
-	return (
-		[...all, ...mine].find(
-			(s) =>
-				s.id !== exceptId &&
-				s.port === port &&
-				typeof s.ip_string === 'string' &&
-				sameHost(s.ip_string, host)
-		) ?? null
-	);
+	exceptId?: number,
+	resolve: Resolve = systemResolve
+): Promise<{ id: number; name: string } | null> {
+	const [all, mine, recorded] = await Promise.all([
+		api.listServers(),
+		api.listMyServers(),
+		db.select().from(gameServers)
+	]);
+	const inG5 = new Map(all.map((s) => [s.id, s]));
+	const known = new Map<number, { id: number; name: string; host: string; port: number }>();
+	for (const r of recorded) {
+		if (r.host && r.port !== null && inG5.has(r.g5ServerId)) {
+			known.set(r.g5ServerId, {
+				id: r.g5ServerId,
+				name: r.displayName,
+				host: r.host,
+				port: r.port
+			});
+		}
+	}
+	for (const s of [...all, ...mine]) {
+		if (typeof s.id === 'number' && typeof s.ip_string === 'string' && typeof s.port === 'number') {
+			known.set(s.id, {
+				id: s.id,
+				name: s.display_name ?? `Server ${s.id}`,
+				host: s.ip_string,
+				port: s.port
+			});
+		}
+	}
+	const candidates = [...known.values()].filter((k) => k.id !== exceptId && k.port === port);
+	if (!candidates.length) return null;
+	const exact = candidates.find((k) => norm(k.host) === norm(host));
+	if (exact) return { id: exact.id, name: exact.name };
+	const ips = new Set(await resolve(norm(host)));
+	if (!ips.size) return null;
+	for (const k of candidates) {
+		if ((await resolve(norm(k.host))).some((ip) => ips.has(ip))) return { id: k.id, name: k.name };
+	}
+	return null;
 }
 
-async function refuseDuplicate(api: G5Api, host: string, port: number, exceptId?: number) {
-	const dup = await findDuplicate(api, host, port, exceptId);
+async function refuseDuplicate(
+	db: Db,
+	api: G5Api,
+	host: string,
+	port: number,
+	exceptId: number | undefined,
+	resolve: Resolve
+) {
+	const dup = await findDuplicate(db, api, host, port, exceptId, resolve);
 	if (dup) {
 		throw new ServerConflict(
-			`${host}:${port} is already registered as "${dup.display_name ?? `Server ${dup.id}`}" (#${dup.id}).`
+			`${host}:${port} is already registered as "${dup.name}" (#${dup.id}). Use that server instead.`
 		);
 	}
 }
+
+/** Remembers a server's address in RNG (see game_servers.host), without changing whether it's offered. */
+export async function recordAddress(
+	db: Db,
+	server: { id: number; name: string; host: string; port: number }
+) {
+	await db
+		.insert(gameServers)
+		.values({
+			g5ServerId: server.id,
+			displayName: server.name,
+			host: server.host,
+			port: server.port
+		})
+		.onConflictDoUpdate({
+			target: gameServers.g5ServerId,
+			set: { host: server.host, port: server.port, updatedAt: new Date() }
+		});
+}
+
 const port = z.coerce.number().int().min(1).max(65535);
 
 /** IPv4, IPv6 or a DNS name: whatever G5API's RCON client can reach. */
@@ -117,9 +186,10 @@ export function canManage(server: Pick<G5Server, 'user_id'>, me: G5SessionUser):
 export async function registerServer(
 	db: Db,
 	api: G5Api,
-	input: RegisterInput
+	input: RegisterInput,
+	resolve: Resolve = systemResolve
 ): Promise<{ id: number | null; reachable: boolean }> {
-	await refuseDuplicate(api, input.host, input.port);
+	await refuseDuplicate(db, api, input.host, input.port, undefined, resolve);
 	const { id: created } = await api.createServer({
 		display_name: input.name,
 		ip_string: input.host,
@@ -137,7 +207,10 @@ export async function registerServer(
 				(max, s) => (s.id !== undefined && s.id > (max ?? 0) ? s.id : max),
 				null
 			);
-	if (id !== null && input.offer) await setServerEnabled(db, { id, name: input.name }, true);
+	if (id !== null) {
+		await recordAddress(db, { id, name: input.name, host: input.host, port: input.port });
+		if (input.offer) await setServerEnabled(db, { id, name: input.name }, true);
+	}
 	return { id, reachable: created !== null };
 }
 
@@ -172,8 +245,14 @@ export async function editableServer(
 }
 
 /** Updates the server in G5API (making it public) and keeps RNG's display name in step. */
-export async function updateServer(db: Db, api: G5Api, id: number, input: UpdateInput) {
-	await refuseDuplicate(api, input.host, input.port, id);
+export async function updateServer(
+	db: Db,
+	api: G5Api,
+	id: number,
+	input: UpdateInput,
+	resolve: Resolve = systemResolve
+) {
+	await refuseDuplicate(db, api, input.host, input.port, id, resolve);
 	await api.updateServer(id, {
 		display_name: input.name,
 		ip_string: input.host,
@@ -186,6 +265,7 @@ export async function updateServer(db: Db, api: G5Api, id: number, input: Update
 		.update(gameServers)
 		.set({ displayName: input.name, updatedAt: new Date() })
 		.where(eq(gameServers.g5ServerId, id));
+	await recordAddress(db, { id, name: input.name, host: input.host, port: input.port });
 }
 
 /** Deletes the server in G5API, then forgets it in RNG. */
@@ -194,26 +274,50 @@ export async function deleteServer(db: Db, api: G5Api, id: number) {
 	await forgetServer(db, id);
 }
 
-/** Stops offering the server to lobbies and drops it from RNG's list; G5API keeps it. */
+/** Drops RNG's record of a server (it is no longer offered to lobbies). */
 export async function forgetServer(db: Db, id: number) {
 	await db.delete(gameServers).where(eq(gameServers.g5ServerId, id));
 }
 
+/** Takes a server off RNG's list and stops offering it; G5API keeps it. */
+export async function hideServer(db: Db, server: { id: number; name: string }) {
+	await db
+		.insert(gameServers)
+		.values({ g5ServerId: server.id, displayName: server.name, enabled: false, hidden: true })
+		.onConflictDoUpdate({
+			target: gameServers.g5ServerId,
+			set: { enabled: false, hidden: true, updatedAt: new Date() }
+		});
+}
+
+/** Puts a hidden server back on RNG's list (still not offered until enabled). */
+export async function unhideServer(db: Db, id: number) {
+	await db
+		.update(gameServers)
+		.set({ hidden: false, updatedAt: new Date() })
+		.where(eq(gameServers.g5ServerId, id));
+}
+
 /**
- * Removes a server from /admin/servers. If this G5API user may manage it, it is deleted in G5API
- * too (G5API refuses while it is in use); a server owned by someone else, or one G5API no longer
- * has, is only forgotten by RNG.
+ * Removes a server from /admin/servers. If this G5API user may manage it (owner or G5API super
+ * admin), it is deleted in G5API too (G5API refuses while it is in use). Someone else's server is
+ * hidden from RNG's list instead, since G5API won't let this account delete it; a server G5API no
+ * longer has is simply forgotten.
  */
 export async function removeServer(
 	db: Db,
 	api: G5Api,
 	me: G5SessionUser,
 	id: number
-): Promise<'deleted' | 'forgotten'> {
+): Promise<'deleted' | 'hidden' | 'forgotten'> {
 	const server = (await api.listServers()).find((s) => s.id === id);
-	if (!server || !canManage(server, me)) {
+	if (!server) {
 		await forgetServer(db, id);
 		return 'forgotten';
+	}
+	if (!canManage(server, me)) {
+		await hideServer(db, { id, name: server.display_name ?? `Server ${id}` });
+		return 'hidden';
 	}
 	if (flag(server.in_use)) {
 		throw new ServerConflict(
@@ -258,7 +362,13 @@ export async function setServerEnabled(
 		.values({ g5ServerId: server.id, displayName: server.name, enabled })
 		.onConflictDoUpdate({
 			target: gameServers.g5ServerId,
-			set: { displayName: server.name, enabled, updatedAt: new Date() }
+			set: {
+				displayName: server.name,
+				enabled,
+				// Offering a server puts it back on the list.
+				...(enabled ? { hidden: false } : {}),
+				updatedAt: new Date()
+			}
 		});
 }
 
@@ -274,28 +384,53 @@ export type AdminServer = {
 	owner: string | null;
 	/** Offered to lobbies in RNG but no longer in G5API. */
 	missing: boolean;
+	/** Removed from RNG's list (someone else's server, which this account can't delete). */
+	hidden: boolean;
 };
 
 /** For /admin/servers: every server the site admin's G5API account sees, plus whether lobbies may use it. */
 export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promise<AdminServer[]> {
 	const [all, known] = await Promise.all([api.listServers(), db.select().from(gameServers)]);
 	const byId = new Map(known.map((k) => [k.g5ServerId, k]));
+	// Remember addresses this account can see, so duplicates are caught for everyone.
+	for (const s of all) {
+		const k = typeof s.id === 'number' ? byId.get(s.id) : undefined;
+		if (
+			typeof s.id === 'number' &&
+			typeof s.ip_string === 'string' &&
+			typeof s.port === 'number' &&
+			(k?.host !== s.ip_string || k?.port !== s.port)
+		) {
+			await recordAddress(db, {
+				id: s.id,
+				name: s.display_name ?? `Server ${s.id}`,
+				host: s.ip_string,
+				port: s.port
+			});
+		}
+	}
 	const listed: AdminServer[] = all
 		.filter((s): s is typeof s & { id: number } => typeof s.id === 'number')
 		.map((s) => ({
 			id: s.id,
 			name: s.display_name ?? `Server ${s.id}`,
-			address: s.ip_string && s.port ? `${s.ip_string}:${s.port}` : null,
+			address:
+				s.ip_string && s.port
+					? `${s.ip_string}:${s.port}`
+					: byId.get(s.id)?.host
+						? `${byId.get(s.id)!.host}:${byId.get(s.id)!.port}`
+						: null,
 			enabled: byId.get(s.id)?.enabled ?? false,
 			inUse: flag(s.in_use),
 			public: flag(s.public_server),
 			manageable: canManage(s, me),
 			// G5API adds the owner's name (usr.name) to every server row.
 			owner: (s as { name?: unknown }).name?.toString() ?? null,
-			missing: false
+			missing: false,
+			hidden: byId.get(s.id)?.hidden ?? false
 		}));
 	const missing = known
-		.filter((k) => !listed.some((s) => s.id === k.g5ServerId))
+		.filter((k) => !k.hidden && !listed.some((s) => s.id === k.g5ServerId))
 		.map((k) => ({
 			id: k.g5ServerId,
 			name: k.displayName,
@@ -305,7 +440,8 @@ export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promi
 			public: false,
 			manageable: false,
 			owner: null,
-			missing: true
+			missing: true,
+			hidden: false
 		}));
 	return [...listed, ...missing];
 }

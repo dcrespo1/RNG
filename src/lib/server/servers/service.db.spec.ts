@@ -15,6 +15,7 @@ import {
 	registerForm,
 	registerServer,
 	removeServer,
+	unhideServer,
 	setServerEnabled,
 	updateForm,
 	updateServer
@@ -29,8 +30,11 @@ const SUPER: G5SessionUser = { ...ME, id: 9, super_admin: 1 };
 
 type Row = Record<string, unknown> & { id: number };
 
-/** A fake G5API holding a server table. `pingable` decides whether RCON answers. */
-function fakeG5({ pingable = true } = {}) {
+/**
+ * A fake G5API holding a server table. `pingable` decides whether RCON answers. `admin: false`
+ * lists servers as G5API shows them to a non-admin: no address on other users' servers.
+ */
+function fakeG5({ pingable = true, admin = true } = {}) {
 	const rows: Row[] = [
 		{
 			id: 5,
@@ -86,7 +90,15 @@ function fakeG5({ pingable = true } = {}) {
 			case 'GET /matches':
 				return Response.json({ matches });
 			case 'GET /servers':
-				return Response.json({ servers: rows });
+				return Response.json({
+					servers: admin
+						? rows
+						: rows.map((r) =>
+								r.user_id === 1
+									? r
+									: { id: r.id, display_name: r.display_name, name: r.name, in_use: r.in_use }
+							)
+				});
 			case 'GET /servers/myservers':
 				return Response.json({ servers: rows.filter((r) => r.user_id === 1) });
 			case 'POST /servers': {
@@ -119,6 +131,14 @@ function fakeG5({ pingable = true } = {}) {
 	const api = createG5Api({ baseUrl: 'http://g5', session: 's:x' }, { fetch: fetchFn });
 	return { api, rows, bodies, matches, fetchFn };
 }
+
+/** No DNS in tests: names resolve through this table only. */
+const DNS: Record<string, string[]> = {
+	'10.0.0.5': ['10.0.0.5'],
+	'10.0.0.6': ['10.0.0.6'],
+	'bob.lan': ['10.0.0.6']
+};
+const resolve = async (host: string) => DNS[host] ?? [];
 
 const valid = {
 	name: 'Homelab',
@@ -165,7 +185,7 @@ describe('servers', () => {
 	it('registers as public, owned by the caller, and offers it to lobbies', async () => {
 		const g5 = fakeG5();
 		const input = registerForm.parse(valid);
-		expect(await registerServer(db, g5.api, input)).toEqual({ id: 20, reachable: true });
+		expect(await registerServer(db, g5.api, input, resolve)).toEqual({ id: 20, reachable: true });
 		expect(g5.bodies.at(-1)).toEqual({
 			key: 'POST /servers',
 			body: [
@@ -186,8 +206,11 @@ describe('servers', () => {
 	it('finds the new id when G5API saved the server but RCON did not answer', async () => {
 		const g5 = fakeG5({ pingable: false });
 		const input = registerForm.parse({ ...valid, offer: undefined });
-		expect(await registerServer(db, g5.api, input)).toEqual({ id: 20, reachable: false });
-		expect(await db.select().from(gameServers)).toEqual([]);
+		expect(await registerServer(db, g5.api, input, resolve)).toEqual({ id: 20, reachable: false });
+		// Not offered to lobbies; RNG only remembers its address.
+		expect(
+			(await db.select().from(gameServers)).map((r) => [r.g5ServerId, r.enabled, r.host, r.port])
+		).toEqual([[20, false, 'cs2.example.net', 27015]]);
 	});
 
 	it('only the owner or a G5API super admin may manage a server', async () => {
@@ -211,7 +234,13 @@ describe('servers', () => {
 	it('update keeps the RCON password when none is given, and renames it in RNG', async () => {
 		const g5 = fakeG5();
 		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
-		await updateServer(db, g5.api, 5, updateForm.parse({ ...valid, rcon: '', name: 'Renamed' }));
+		await updateServer(
+			db,
+			g5.api,
+			5,
+			updateForm.parse({ ...valid, rcon: '', name: 'Renamed' }),
+			resolve
+		);
 		const sent = (g5.bodies.at(-1)!.body as Record<string, unknown>[])[0];
 		expect(sent).not.toHaveProperty('rcon_password');
 		expect(sent).toMatchObject({ server_id: 5, display_name: 'Renamed', public_server: 1 });
@@ -233,42 +262,82 @@ describe('servers', () => {
 	it('refuses a second registration of the same address, also on edit', async () => {
 		const g5 = fakeG5();
 		const again = registerForm.parse({ ...valid, host: '10.0.0.6', port: '27015' });
-		await expect(registerServer(db, g5.api, again)).rejects.toThrow(
+		await expect(registerServer(db, g5.api, again, resolve)).rejects.toThrow(
 			'10.0.0.6:27015 is already registered as "Bob box" (#8).'
 		);
 		expect(g5.bodies.some((b) => b.key === 'POST /servers')).toBe(false);
-		// Host names compare without case; the server's own address isn't a duplicate of itself.
-		expect((await findDuplicate(g5.api, 'CS2.local', 27015))?.id).toBeUndefined();
-		expect((await findDuplicate(g5.api, '10.0.0.5', 27015, 5))?.id).toBeUndefined();
-		expect((await findDuplicate(g5.api, '10.0.0.5', 27016))?.id).toBeUndefined();
+		const dup = (host: string, port: number, except?: number) =>
+			findDuplicate(db, g5.api, host, port, except, resolve).then((d) => d?.id ?? null);
+		// A host name and the IP it resolves to are the same server; case doesn't matter.
+		expect(await dup('BOB.lan', 27015)).toBe(8);
+		expect(await dup('cs2.local', 27015)).toBeNull();
+		// The server's own address isn't a duplicate of itself; another port is another server.
+		expect(await dup('10.0.0.5', 27015, 5)).toBeNull();
+		expect(await dup('10.0.0.5', 27016)).toBeNull();
 		await expect(
 			updateServer(
 				db,
 				g5.api,
 				5,
-				updateForm.parse({ name: 'Mine', host: '10.0.0.6', port: '27015' })
+				updateForm.parse({ name: 'Mine', host: '10.0.0.6', port: '27015' }),
+				resolve
 			)
 		).rejects.toThrow(/already registered/);
 		await updateServer(
 			db,
 			g5.api,
 			5,
-			updateForm.parse({ name: 'Mine', host: '10.0.0.5', port: '27015' })
+			updateForm.parse({ name: 'Mine', host: '10.0.0.5', port: '27015' }),
+			resolve
 		);
 	});
 
-	it('remove: deletes servers this account manages, only forgets the others', async () => {
+	it("catches duplicates of other accounts' servers, whose address G5API hides", async () => {
+		// As a non-admin, G5API shows Bob's server (#8) without its address.
+		const g5 = fakeG5({ admin: false });
+		const bobs = registerForm.parse({ ...valid, host: '10.0.0.6', port: '27015' });
+		expect(await findDuplicate(db, g5.api, '10.0.0.6', 27015, undefined, resolve)).toBeNull();
+		// Once RNG has seen its address (registered here, or listed by an admin), it's known.
+		await adminServers(db, fakeG5().api, SUPER);
+		await expect(registerServer(db, g5.api, bobs, resolve)).rejects.toThrow(
+			/already registered as "Bob box" \(#8\)/
+		);
+		// A server registered through RNG is remembered at once.
+		const mine = registerForm.parse({ ...valid, host: '10.0.0.9', port: '27015', offer: '' });
+		expect((await registerServer(db, g5.api, mine, resolve)).id).toBe(20);
+		g5.rows.find((r) => r.id === 20)!.user_id = 2; // e.g. handed to another owner
+		await expect(registerServer(db, g5.api, mine, resolve)).rejects.toThrow(/#20/);
+		// A recorded address doesn't block once G5API no longer has that server.
+		g5.rows.splice(
+			g5.rows.findIndex((r) => r.id === 20),
+			1
+		);
+		expect(await findDuplicate(db, g5.api, '10.0.0.9', 27015, undefined, resolve)).toBeNull();
+	});
+
+	it("remove: deletes servers this account manages, hides others' from the list", async () => {
 		const g5 = fakeG5();
 		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
 		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
 		await setServerEnabled(db, { id: 99, name: 'Gone' }, true);
-		expect(await removeServer(db, g5.api, ME, 8)).toBe('forgotten');
+		// Bob's server: G5API won't let us delete it, so it leaves the list and isn't offered.
+		expect(await removeServer(db, g5.api, ME, 8)).toBe('hidden');
 		expect(await removeServer(db, g5.api, ME, 99)).toBe('forgotten');
 		expect(g5.rows.map((r) => r.id)).toEqual([5, 8]);
+		let list = await adminServers(db, g5.api, ME);
+		expect(list.map((s) => [s.id, s.hidden, s.enabled])).toEqual([
+			[5, false, true],
+			[8, true, false]
+		]);
+		expect(await lobbyServers(db, null)).toEqual([{ id: 5, name: 'Mine', state: 'unknown' }]);
+		await unhideServer(db, 8);
+		list = await adminServers(db, g5.api, ME);
+		expect(list.find((s) => s.id === 8)).toMatchObject({ hidden: false, enabled: false });
+		// Our own server is deleted in G5API and RNG.
 		expect(await removeServer(db, g5.api, ME, 5)).toBe('deleted');
 		expect(g5.rows.map((r) => r.id)).toEqual([8]);
-		expect(await db.select().from(gameServers)).toEqual([]);
-		// A super admin deletes; G5API's in-use refusal is caught before calling it.
+		expect((await db.select().from(gameServers)).map((s) => s.g5ServerId)).toEqual([8]);
+		// A super admin deletes anyone's; G5API's in-use refusal is caught before calling it.
 		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
 		await expect(removeServer(db, g5.api, SUPER, 8)).rejects.toThrow(/Free it first/);
 		expect((await db.select().from(gameServers)).map((s) => s.g5ServerId)).toEqual([8]);
