@@ -22,6 +22,7 @@
 
 - You can add game servers, enable/disable them, but you cannot remove game servers. Add ability for site admins to remove servers (add a confirmation pop-up if removing).
   - **Fixed (2026-12-20):** each server on /admin/servers has a Delete button (servers your G5API account manages: deleted in G5API and RNG) or a Remove button (someone else's server, or one G5API no longer has: RNG stops offering it). Both ask for confirmation.
+  - **Fixed again (2026-12-20):** your own servers showed "Remove … it belongs to p00pjr". G5API's server list leaves out the owner id for anyone who isn't a G5API admin, even on their own servers, so RNG never recognised you as the owner. RNG now takes ownership from G5API's "my servers" list. Servers that aren't yours no longer have a button at all (the "hidden servers" section is gone); only a server G5API has already deleted can be removed from RNG.
 
 - You can add the same game server (idential ipv4 + port) multiple times. This shouldn't be allowed.
   - **Fixed (2026-12-20):** registering, or editing a server to, an address (host + port) that is already registered is refused, naming the existing server.

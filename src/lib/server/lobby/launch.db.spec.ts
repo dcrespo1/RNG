@@ -94,6 +94,8 @@ function fakeG5(faults: Fault[] = [], hooks: { beforeMatch?: () => Promise<void>
 		switch (key) {
 			case 'GET /servers':
 				return Response.json({ servers });
+			case 'GET /servers/myservers':
+				return Response.json({ servers: [] });
 			case 'GET /servers/available':
 				return Response.json({ servers: servers.filter((s) => !s.in_use) });
 			case 'POST /teams':

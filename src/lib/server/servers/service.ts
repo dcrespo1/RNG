@@ -173,6 +173,21 @@ export function formValues(raw: Record<string, unknown>) {
 	};
 }
 
+/**
+ * Every server this G5API account sees, with full rows for its own servers. G5API's GET /servers
+ * leaves out the owner (user_id), address and port for anyone who isn't a G5API admin, even on
+ * their own servers; GET /servers/myservers has them.
+ */
+export async function visibleServers(api: G5Api): Promise<G5Server[]> {
+	const [all, mine] = await Promise.all([api.listServers(), api.listMyServers()]);
+	const own = new Map(mine.filter((s) => s.id !== undefined).map((s) => [s.id, s]));
+	return [
+		...all.map((s) => (s.id !== undefined && own.get(s.id)) || s),
+		// A private server of this account's (GET /servers only lists public ones to non-admins).
+		...mine.filter((s) => !all.some((a) => a.id === s.id))
+	];
+}
+
 /** May this G5API user edit, delete and ping the server? Its owner or a G5API super admin. */
 export function canManage(server: Pick<G5Server, 'user_id'>, me: G5SessionUser): boolean {
 	return flag(me.super_admin) || (me.id !== undefined && server.user_id === me.id);
@@ -230,7 +245,7 @@ export async function editableServer(
 	me: G5SessionUser,
 	id: number
 ): Promise<EditableServer | 'not_found' | 'forbidden'> {
-	const server = (await api.listServers()).find((s) => s.id === id);
+	const server = (await visibleServers(api)).find((s) => s.id === id);
 	if (!server) return 'not_found';
 	if (!canManage(server, me)) return 'forbidden';
 	return {
@@ -279,49 +294,29 @@ export async function forgetServer(db: Db, id: number) {
 	await db.delete(gameServers).where(eq(gameServers.g5ServerId, id));
 }
 
-/** Takes a server off RNG's list and stops offering it; G5API keeps it. */
-export async function hideServer(db: Db, server: { id: number; name: string }) {
-	await db
-		.insert(gameServers)
-		.values({ g5ServerId: server.id, displayName: server.name, enabled: false, hidden: true })
-		.onConflictDoUpdate({
-			target: gameServers.g5ServerId,
-			set: { enabled: false, hidden: true, updatedAt: new Date() }
-		});
-}
-
-/** Puts a hidden server back on RNG's list (still not offered until enabled). */
-export async function unhideServer(db: Db, id: number) {
-	await db
-		.update(gameServers)
-		.set({ hidden: false, updatedAt: new Date() })
-		.where(eq(gameServers.g5ServerId, id));
-}
-
 /**
- * Removes a server from /admin/servers. If this G5API user may manage it (owner or G5API super
- * admin), it is deleted in G5API too (G5API refuses while it is in use). Someone else's server is
- * hidden from RNG's list instead, since G5API won't let this account delete it; a server G5API no
- * longer has is simply forgotten.
+ * Deletes a server from G5API and RNG. Only its owner or a G5API super admin may (G5API refuses
+ * anyone else, and while it is in use). A server G5API no longer has is simply forgotten.
  */
 export async function removeServer(
 	db: Db,
 	api: G5Api,
 	me: G5SessionUser,
 	id: number
-): Promise<'deleted' | 'hidden' | 'forgotten'> {
-	const server = (await api.listServers()).find((s) => s.id === id);
+): Promise<'deleted' | 'forgotten'> {
+	const server = (await visibleServers(api)).find((s) => s.id === id);
 	if (!server) {
 		await forgetServer(db, id);
 		return 'forgotten';
 	}
 	if (!canManage(server, me)) {
-		await hideServer(db, { id, name: server.display_name ?? `Server ${id}` });
-		return 'hidden';
+		throw new ServerConflict(
+			`${server.display_name ?? `Server ${id}`} belongs to another G5API account, so yours can't delete it.`
+		);
 	}
 	if (flag(server.in_use)) {
 		throw new ServerConflict(
-			'G5API says a match is using this server. Free it first, then remove it.'
+			'G5API says a match is using this server. Free it first, then delete it.'
 		);
 	}
 	await deleteServer(db, api, id);
@@ -365,8 +360,6 @@ export async function setServerEnabled(
 			set: {
 				displayName: server.name,
 				enabled,
-				// Offering a server puts it back on the list.
-				...(enabled ? { hidden: false } : {}),
 				updatedAt: new Date()
 			}
 		});
@@ -384,13 +377,11 @@ export type AdminServer = {
 	owner: string | null;
 	/** Offered to lobbies in RNG but no longer in G5API. */
 	missing: boolean;
-	/** Removed from RNG's list (someone else's server, which this account can't delete). */
-	hidden: boolean;
 };
 
 /** For /admin/servers: every server the site admin's G5API account sees, plus whether lobbies may use it. */
 export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promise<AdminServer[]> {
-	const [all, known] = await Promise.all([api.listServers(), db.select().from(gameServers)]);
+	const [all, known] = await Promise.all([visibleServers(api), db.select().from(gameServers)]);
 	const byId = new Map(known.map((k) => [k.g5ServerId, k]));
 	// Remember addresses this account can see, so duplicates are caught for everyone.
 	for (const s of all) {
@@ -426,11 +417,10 @@ export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promi
 			manageable: canManage(s, me),
 			// G5API adds the owner's name (usr.name) to every server row.
 			owner: (s as { name?: unknown }).name?.toString() ?? null,
-			missing: false,
-			hidden: byId.get(s.id)?.hidden ?? false
+			missing: false
 		}));
 	const missing = known
-		.filter((k) => !k.hidden && !listed.some((s) => s.id === k.g5ServerId))
+		.filter((k) => !listed.some((s) => s.id === k.g5ServerId))
 		.map((k) => ({
 			id: k.g5ServerId,
 			name: k.displayName,
@@ -440,8 +430,7 @@ export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promi
 			public: false,
 			manageable: false,
 			owner: null,
-			missing: true,
-			hidden: false
+			missing: true
 		}));
 	return [...listed, ...missing];
 }

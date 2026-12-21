@@ -9,7 +9,6 @@ import {
 	removeServer,
 	ServerConflict,
 	setServerEnabled,
-	unhideServer,
 	type AdminServer
 } from '#lib/server/servers/service.js';
 import type { Actions, PageServerLoad } from './$types';
@@ -70,8 +69,8 @@ export const actions: Actions = {
 	},
 
 	/**
-	 * Removes a server from the list: deleted in G5API when this account may manage it, otherwise
-	 * only forgotten by RNG.
+	 * Deletes a server this account owns (or any, as a G5API super admin) from G5API and RNG; a
+	 * server G5API no longer has is only forgotten by RNG. Anyone else's server is refused.
 	 */
 	remove: async ({ locals, request, cookies }) => {
 		const me = requireAdmin(locals);
@@ -85,15 +84,6 @@ export const actions: Actions = {
 		} catch (e) {
 			return fail(e instanceof ServerConflict ? 409 : 502, { error: (e as Error).message });
 		}
-	},
-
-	/** Puts a hidden server back on the list. */
-	unhide: async ({ locals, request }) => {
-		requireAdmin(locals);
-		const parsed = serverId.safeParse(Object.fromEntries(await request.formData()));
-		if (!parsed.success) return fail(400, { error: 'Invalid server.' });
-		await unhideServer(db, parsed.data.id);
-		return { ok: true };
 	},
 
 	/** Frees a server G5API still marks as in use, by cancelling the open match on it. */

@@ -15,7 +15,6 @@ import {
 	registerForm,
 	registerServer,
 	removeServer,
-	unhideServer,
 	setServerEnabled,
 	updateForm,
 	updateServer
@@ -91,13 +90,19 @@ function fakeG5({ pingable = true, admin = true } = {}) {
 				return Response.json({ matches });
 			case 'GET /servers':
 				return Response.json({
+					// Like G5API: non-admins get public servers only, with no address or owner id, their
+					// own included (those come from /servers/myservers).
 					servers: admin
 						? rows
-						: rows.map((r) =>
-								r.user_id === 1
-									? r
-									: { id: r.id, display_name: r.display_name, name: r.name, in_use: r.in_use }
-							)
+						: rows
+								.filter((r) => r.public_server)
+								.map((r) => ({
+									id: r.id,
+									display_name: r.display_name,
+									name: r.name,
+									in_use: r.in_use,
+									public_server: r.public_server
+								}))
 				});
 			case 'GET /servers/myservers':
 				return Response.json({ servers: rows.filter((r) => r.user_id === 1) });
@@ -315,32 +320,40 @@ describe('servers', () => {
 		expect(await findDuplicate(db, g5.api, '10.0.0.9', 27015, undefined, resolve)).toBeNull();
 	});
 
-	it("remove: deletes servers this account manages, hides others' from the list", async () => {
-		const g5 = fakeG5();
+	it("remove: deletes servers this account manages, refuses others'", async () => {
+		const g5 = fakeG5({ admin: false });
 		await setServerEnabled(db, { id: 5, name: 'Mine' }, true);
 		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
 		await setServerEnabled(db, { id: 99, name: 'Gone' }, true);
-		// Bob's server: G5API won't let us delete it, so it leaves the list and isn't offered.
-		expect(await removeServer(db, g5.api, ME, 8)).toBe('hidden');
+		// Bob's server: G5API won't let us delete it, and RNG leaves it alone.
+		await expect(removeServer(db, g5.api, ME, 8)).rejects.toThrow(/belongs to another/);
 		expect(await removeServer(db, g5.api, ME, 99)).toBe('forgotten');
 		expect(g5.rows.map((r) => r.id)).toEqual([5, 8]);
-		let list = await adminServers(db, g5.api, ME);
-		expect(list.map((s) => [s.id, s.hidden, s.enabled])).toEqual([
-			[5, false, true],
+		expect(
+			(await adminServers(db, g5.api, ME)).map((s) => [s.id, s.enabled, s.manageable])
+		).toEqual([
+			[5, true, true],
 			[8, true, false]
 		]);
-		expect(await lobbyServers(db, null)).toEqual([{ id: 5, name: 'Mine', state: 'unknown' }]);
-		await unhideServer(db, 8);
-		list = await adminServers(db, g5.api, ME);
-		expect(list.find((s) => s.id === 8)).toMatchObject({ hidden: false, enabled: false });
-		// Our own server is deleted in G5API and RNG.
+		// Our own server is deleted in G5API and RNG, even though G5API's GET /servers doesn't say
+		// we own it (non-admins get no owner id there).
 		expect(await removeServer(db, g5.api, ME, 5)).toBe('deleted');
 		expect(g5.rows.map((r) => r.id)).toEqual([8]);
 		expect((await db.select().from(gameServers)).map((s) => s.g5ServerId)).toEqual([8]);
 		// A super admin deletes anyone's; G5API's in-use refusal is caught before calling it.
-		await setServerEnabled(db, { id: 8, name: 'Bob box' }, true);
-		await expect(removeServer(db, g5.api, SUPER, 8)).rejects.toThrow(/Free it first/);
+		await expect(removeServer(db, fakeG5().api, SUPER, 8)).rejects.toThrow(/Free it first/);
 		expect((await db.select().from(gameServers)).map((s) => s.g5ServerId)).toEqual([8]);
+	});
+
+	it('a non-admin owner can edit their own server and sees its address', async () => {
+		const g5 = fakeG5({ admin: false });
+		expect(await editableServer(g5.api, ME, 5)).toMatchObject({ host: '10.0.0.5', port: 27015 });
+		expect(await editableServer(g5.api, ME, 8)).toBe('forbidden');
+		const list = await adminServers(db, g5.api, ME);
+		expect(list.find((s) => s.id === 5)).toMatchObject({
+			manageable: true,
+			address: '10.0.0.5:27015'
+		});
 	});
 
 	it('free: cancels the open matches on a server stuck in use, and only those', async () => {
