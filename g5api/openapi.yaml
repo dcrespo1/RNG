@@ -1437,14 +1437,13 @@ paths:
       tags: [playerstats]
       summary: Delete player stats of a finished match
       description: |
-        Only allowed once the match is finished (cancelled, forfeit or ended).
-        **Note:** this route has no authentication middleware; the ownership check only
-        runs when a session user is present.
+        Owner or super admin. Only allowed once the match is finished (cancelled, forfeit or
+        ended). Answers `500` when the match has no player stats to delete.
       operationId: deletePlayerStats
-      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
       requestBody: { $ref: '#/components/requestBodies/MatchIdOnly' }
       responses:
         '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
         '401':
           description: Match is still live.
           content:
@@ -1601,14 +1600,13 @@ paths:
       tags: [playerstats extra]
       summary: Delete kill events of a finished match
       description: |
-        Only allowed once the match is finished.
-        **Note:** this route has no authentication middleware; the ownership check only
-        runs when a session user is present.
+        Owner or super admin. Only allowed once the match is finished. Answers `500` when the
+        match has no kill events to delete.
       operationId: deleteExtraStats
-      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
       requestBody: { $ref: '#/components/requestBodies/MatchIdOnly' }
       responses:
         '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
         '401':
           description: Match is still live.
           content:
@@ -1728,11 +1726,8 @@ paths:
       tags: [seasons]
       summary: Delete a season
       description: |
-        Matches linked to the season have their `season_id` set to NULL.
-        **Note:** this route has no authentication middleware; the ownership check only
-        runs when a session user is present.
+        Owner or super admin. Matches linked to the season have their `season_id` set to NULL.
       operationId: deleteSeason
-      security: [ {}, { sessionCookie: [] }, { userApiKey: [] } ]
       requestBody:
         required: true
         content:
@@ -1748,6 +1743,7 @@ paths:
                   season_id: { type: integer }
       responses:
         '200': { $ref: '#/components/responses/Success' }
+        '302': { $ref: '#/components/responses/LoginRedirect' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Error' }

@@ -1173,9 +1173,8 @@ export interface paths {
 		post: operations['createPlayerStats'];
 		/**
 		 * Delete player stats of a finished match
-		 * @description Only allowed once the match is finished (cancelled, forfeit or ended).
-		 *     **Note:** this route has no authentication middleware; the ownership check only
-		 *     runs when a session user is present.
+		 * @description Owner or super admin. Only allowed once the match is finished (cancelled, forfeit or
+		 *     ended). Answers `500` when the match has no player stats to delete.
 		 */
 		delete: operations['deletePlayerStats'];
 		options?: never;
@@ -1340,9 +1339,8 @@ export interface paths {
 		post: operations['createExtraStats'];
 		/**
 		 * Delete kill events of a finished match
-		 * @description Only allowed once the match is finished.
-		 *     **Note:** this route has no authentication middleware; the ownership check only
-		 *     runs when a session user is present.
+		 * @description Owner or super admin. Only allowed once the match is finished. Answers `500` when the
+		 *     match has no kill events to delete.
 		 */
 		delete: operations['deleteExtraStats'];
 		options?: never;
@@ -1473,9 +1471,7 @@ export interface paths {
 		post: operations['createSeason'];
 		/**
 		 * Delete a season
-		 * @description Matches linked to the season have their `season_id` set to NULL.
-		 *     **Note:** this route has no authentication middleware; the ownership check only
-		 *     runs when a session user is present.
+		 * @description Owner or super admin. Matches linked to the season have their `season_id` set to NULL.
 		 */
 		delete: operations['deleteSeason'];
 		options?: never;
@@ -5266,6 +5262,7 @@ export interface operations {
 		requestBody: components['requestBodies']['MatchIdOnly'];
 		responses: {
 			200: components['responses']['Success'];
+			302: components['responses']['LoginRedirect'];
 			/** @description Match is still live. */
 			401: {
 				headers: {
@@ -5497,6 +5494,7 @@ export interface operations {
 		requestBody: components['requestBodies']['MatchIdOnly'];
 		responses: {
 			200: components['responses']['Success'];
+			302: components['responses']['LoginRedirect'];
 			/** @description Match is still live. */
 			401: {
 				headers: {
@@ -5681,6 +5679,7 @@ export interface operations {
 		};
 		responses: {
 			200: components['responses']['Success'];
+			302: components['responses']['LoginRedirect'];
 			403: components['responses']['Forbidden'];
 			404: components['responses']['NotFound'];
 			500: components['responses']['Error'];
