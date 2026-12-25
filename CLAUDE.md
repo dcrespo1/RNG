@@ -4,7 +4,7 @@ Overview
 A small web app where an allow-listed group of friends signs in with Steam, opens a lobby, shares its code, sets up teams and maps, and hands the finished match to G5API so the CS2 server is configured automatically.
 RNG replaces G5V entirely. G5V (G5API's own web front end) is not used, not deployed, and not linked to, at any point: not for sign-in, not to create accounts or API keys, not to register servers, and not to view matches. Anything RNG needs from G5API is done by RNG itself, server-to-server. Never write a setup step, link, env var or feature that depends on G5V.
 Goals
-• Sign-in only through official Steam OpenID; access limited to an allow-list of SteamID64s.
+• Sign-in only through Steam, run by G5API; access limited to G5API's allowlist of SteamID64s (ALLOWEDSTEAMIDS). RNG has no sign-in, session or allow-list of its own.
 • Any allow-listed user can create a lobby with a short shareable code; others join by entering it.
 • The lobby admin (creator) controls match setup: team assignment, series length and map selection.
 • Team assignment: random shuffle, or captains' draft (admin picks 2 captains, captains alternate picks).
@@ -20,8 +20,8 @@ Role
 Who
 Can
 Site admin
-SteamID64s flagged is_admin in the allow-list
-Manage the allow-list, the map pool, and the G5API servers that lobbies may use
+G5API super admins (its SUPERADMINS env)
+Manage the map pool and the G5API servers that lobbies may use
 Member
 Any allow-listed SteamID64
 Sign in, create a lobby, join a lobby by code
@@ -33,11 +33,11 @@ Two lobby members picked by the lobby admin
 Draft players in turn, and act for their team in the map veto
 Authentication
 
-1.  The user clicks "Sign in through Steam" and is redirected to Steam's OpenID 2.0 endpoint (https://steamcommunity.com/openid/login). Steam does not offer OAuth/OIDC for this; it is OpenID 2.0.
-2.  On return, the server verifies the assertion with Steam (openid.mode=check_authentication). It never trusts the query string alone.
-3.  The server extracts the SteamID64 from openid.claimed_id, then checks it against the allowed_users table. A SteamID64 that is not on the list gets a 403 "not on the list" page and no session.
-4.  On success, the server fetches the persona name and avatar from the Steam Web API (ISteamUser/GetPlayerSummaries), upserts the user, and sets an HTTP-only, Secure, SameSite=Lax session cookie backed by a sessions table.
-5.  Removing a SteamID64 from the allow-list revokes that user's sessions immediately.
+1.  The user clicks "Sign in through Steam". RNG remembers where they were and redirects to G5API's /auth/steam, which runs Steam's OpenID 2.0 sign-in and verifies the assertion with Steam.
+2.  G5API checks the SteamID64 against its allowlist (ALLOWEDSTEAMIDS, ADMINS, SUPERADMINS), sets its own G5API session cookie, and returns the browser to RNG's /g5api/connected (its CLIENTHOME).
+3.  A refused account comes back with ?loginError=not_allowed and no session: RNG answers 403 "You're not on the list". Any other failure (login_failed) shows a "sign-in didn't complete" page.
+4.  On every request with a G5API cookie, RNG asks G5API's GET /isloggedin who it is, and keeps the member's users row (persona name, avatar) in step. The session lasts 24 h.
+5.  Someone removed from the allowlist is signed out of RNG on their next request, because /isloggedin answers false. Changing the list means editing the env and recreating the G5API container.
     Lobbies
     • Creating a lobby generates a 6-character join code from an unambiguous alphabet (no 0/O/1/I), unique among open lobbies. The URL /lobby/<code> also works as a share link.
     • Joining requires a signed-in member and an open lobby with a free slot. The default capacity is 10 (5v5).
@@ -82,8 +82,8 @@ Authentication
     Server-Sent Events, fanned out with Postgres LISTEN/NOTIFY
     One-way updates are all lobbies need; no extra broker
     Steam auth
-    Small hand-written OpenID 2.0 verifier + Steam Web API key
-    About 60 lines; avoids pulling in passport
+    G5API's session, checked with GET /isloggedin
+    One sign-in and one allowlist, owned by G5API
     G5API client
     openapi-typescript + openapi-fetch from the repo's openapi.yaml
     Types always match the spec
@@ -93,14 +93,14 @@ Authentication
 Packaging
 Docker + docker compose, Taskfile
 Same as your other homelab projects
-Players only ever talk to the app. The app owns lobby state in Postgres and calls Steam and G5API from the server; G5API then configures the CS2 server.
+Players only ever talk to the app. The app owns lobby state in Postgres and calls G5API from the server; G5API then configures the CS2 server.
 G5API integration
 The app talks to G5API server-to-server, as the RNG member who triggered the call, by forwarding that member's own G5API session cookie (see "G5API auth" below), through a typed client generated from the provided openapi.yaml. The browser never calls G5API's data endpoints directly; its only contact with G5API is the Steam sign-in redirect.
 G5API is the backend that replaced get5-web for creating CS2 teams and matches and tracking their stats. It ships with no front end. Its usual one is G5V; RNG is our own front end and replaces G5V entirely (G5V is not used at all). Its README lists three ways to authenticate: Steam (via passport-steam), local logins, and API keys. Steam auth is on by default, and you must be authenticated before any call that changes data. A Swagger UI is served at /api-docs.
 Rules for Claude
 • The spec is already committed. Keep it at g5api/openapi.yaml, or update this path to wherever it lives. Generate types with openapi-typescript and call the API with openapi-fetch. Never hand-write request or response shapes. Regenerate the types whenever the spec changes.
 • All G5API calls go through one module, src/lib/server/g5api/. Nothing else imports the client.
-• RNG holds no G5API credentials: no API key, no service account, nothing in env or Postgres. The only G5API env var is G5API_URL. Auth is the caller's G5API session cookie (securitySchemes.sessionCookie, cookie name G5API), forwarded per request and never stored or logged.
+• RNG holds no G5API credentials: no API key, no service account, nothing in env or Postgres. The only G5API env vars are G5API_URL and G5API_PUBLIC_URL. Auth is the caller's G5API session cookie (securitySchemes.sessionCookie, cookie name G5API), forwarded per request and never stored or logged.
 • Every G5API call made during launch is logged to g5api_calls (endpoint, status, duration, error body).
 Launch sequence (endpoint and field names must be confirmed against openapi.yaml)
 
@@ -111,19 +111,13 @@ Launch sequence (endpoint and field names must be confirmed against openapi.yaml
 5.  If any step fails, keep the lobby in ready and show the error. Retries must be safe: reuse teams already created instead of duplicating them.
     Mock first. Milestones 1–6 run against a mock G5API: a small server generated from openapi.yaml (Prism, or MSW handlers), started by docker compose --profile mock. Only milestone 7 points the app at a real G5API.
     Data model
-    The data model has nine Postgres tables. SteamID64s are stored as text, never as a JS number, because they exceed 2^53. Every table has created_at and updated_at.
+    The data model has seven Postgres tables (plus game_servers and the veto votes). SteamID64s are stored as text, never as a JS number, because they exceed 2^53. Every table has created_at and updated_at.
     Table
     Key columns
     Notes
-    allowed_users
-    steam_id PK, note, is_admin
-    The allow-list. Seeded from the ADMIN_STEAM_IDS env var on first boot.
     users
-    steam_id PK, persona_name, avatar_url, last_login_at
-    Upserted on each sign-in from GetPlayerSummaries.
-    sessions
-    id PK (random 32 bytes, hashed), steam_id FK, expires_at
-    30-day sliding expiry.
+    steam_id PK, persona_name, avatar_url
+    Profile cache, kept in step with G5API on each request.
     maps
     id, name (de_mirage), display_name, active, sort_order
     The map pool, editable by site admins. Seeded with the current Active Duty maps.
@@ -154,7 +148,7 @@ There is one SvelteKit repo with typed server code, tests for every rule that ma
 └── src/
 ├── lib/
 │ ├── server/
-│ │ ├── auth/ # steam openid, sessions, allow-list guard
+│ │ ├── auth/ # G5API session check, guards, profile sync
 │ │ ├── db/ # drizzle schema + client
 │ │ ├── lobby/ # lobby service, state machine, codes
 │ │ ├── draft/ # captain draft engine (pure)
@@ -163,14 +157,14 @@ There is one SvelteKit repo with typed server code, tests for every rule that ma
 │ │ └── g5api/ # generated types + client wrapper
 │ └── components/
 └── routes/
-├── auth/steam/ # /login redirect + /callback
+├── g5api/ # /connect (start sign-in) + /connected (G5API returns here)
 ├── lobby/[code]/ # page, +server actions, /events SSE
-└── admin/ # allow-list, maps, servers
+└── admin/ # maps, servers
 Conventions
 • TypeScript strict mode. Validate every form action and endpoint input with zod.
 • draft/ and veto/ are pure functions with no DB access: (state, action) → newState | error. They are fully unit-tested, including every out-of-turn, duplicate, and banned-map case.
 • Authorization is checked on the server, in one place per action: member, lobby admin, captain-whose-turn-it-is. The UI hides controls, but the server enforces them.
-• Tests: Vitest for units and services (services run against a real Postgres through testcontainers or the compose DB), and Playwright for end-to-end. A test-only Steam stub, enabled only when NODE_ENV=test, lets E2E sign in as any seeded SteamID64.
+• Tests: Vitest for units and services (services run against a real Postgres through testcontainers or the compose DB), and Playwright for end-to-end. E2E signs in through the mock G5API (scripts/g5api-mock.ts) as any SteamID64.
 • Lint and format with ESLint and Prettier. CI runs lint, typecheck, unit, and e2e on every PR.
 • Each milestone ends with: tests green, docker compose up works from a clean checkout, and the README updated.
 Milestones
@@ -180,7 +174,7 @@ Set up SvelteKit (TypeScript), Tailwind, and Drizzle against Postgres. Add docke
 [x] docker compose up from a clean clone serves / and /healthz returns 200 with the DB status
 [x] task db:migrate creates an empty schema; task test and task lint pass in CI (confirmed on GitHub 2026-12-14)
 M1 — Steam sign-in and allow-list
-Build the Steam OpenID login and callback, verification, the allowed_users check, sessions, and logout. Add an admin page that adds and removes SteamID64s.
+(Superseded 2026-12-24: G5API runs sign-in, see "Authentication".) Build the Steam OpenID login and callback, verification, the allowed_users check, sessions, and logout. Add an admin page that adds and removes SteamID64s.
 [x] An allow-listed account signs in and sees its persona name and avatar; a non-listed account gets 403 and no cookie (stub E2E + real Steam sign-in verified 2026-12-13)
 [x] A forged callback (tampered claimed_id) is rejected, with a unit test covering it
 [x] Removing a user from the allow-list ends their session on the next request
@@ -265,10 +259,10 @@ Veto rules chosen in M5 (Dylan, 2026-12-13)
 Launch rules chosen in M6
 • Client: src/lib/server/g5api/client.ts (openapi-fetch over the generated schema.d.ts) is the only code that calls G5API; g5api/index.ts builds it from env. Services take a G5Api argument (tests pass one backed by a fake fetch). redirect: 'manual'; a 3xx is reported as an auth failure. Every launch call is logged to g5api_calls (never the key).
 • Types: task g5:gen writes schema.d.ts (committed, ESLint-ignored); task g5:check (in CI) fails when it drifts from openapi.yaml. openapi-typescript 7 declares a TS 5 peer; package.json overrides it for that package only.
-• Site admins enable servers on /admin/servers (table game_servers, the one table beyond the spec's nine). The launch screen offers servers G5API lists under /servers/available that are enabled here. Visibility vs. use (checked in G5API source 2026-12-14): a G5API admin sees every server in /servers/available, but POST /matches on a non-public server requires the server's owner or a super admin (403 "User does not own this server").
+• Site admins enable servers on /admin/servers (table game_servers, not in the spec's table list). The launch screen offers servers G5API lists under /servers/available that are enabled here. Visibility vs. use (checked in G5API source 2026-12-14): a G5API admin sees every server in /servers/available, but POST /matches on a non-public server requires the server's owner or a super admin (403 "User does not own this server").
 • Launch (lobby/launch.ts): claim (lobbies.launch_started_at, expires after 2 min, doubles as a fencing token) → GET /servers/available → POST /teams ×2 (or PUT on retry) → POST /matches with skip_veto 1, veto_mappool in play order, map_sides (team1_ct/team1_t/knife), players_per_team, spectator_auths, is_pug, wingman → launched. Team and match ids are stored the moment G5API returns them, so retries reuse them; a stored match id skips straight to "launched". Failures after the claim are stored in lobbies.launch_error and shown to everyone; the lobby stays ready. Reset or "Change maps" drops the claim and any match id, and the running launch then stops.
 • Launched lobbies show the match id and `connect ip:port`. (The G5V link and G5V_URL were removed in M7: G5V is not used.)
-• E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the auth (user-api header today, the G5API cookie after M7) against the spec. Failure injection is covered in launch.db.spec.ts.
+• E2E runs Prism (docker, port 4011) as a Playwright webServer; Prism validates every request body and the auth (the G5API cookie) against the spec. Failure injection is covered in launch.db.spec.ts.
 
 Test players (2026-12-15, so one person can try a whole lobby)
 • TEST_PLAYERS=on (default off) shows lobby admins "Fill empty slots with test players" in setup. Test players are users rows with reserved SteamID64s 76561190000000001–…050 (lobby/test-players.ts): SteamID64-shaped, below the first real individual account, so Steam never signs anyone in as them and G5API accepts them as-is. A test player is in at most one active lobby.
@@ -278,17 +272,17 @@ Test players (2026-12-15, so one person can try a whole lobby)
 • Lobby writes go through service.mutate(): lock lobby row FOR UPDATE, apply pure rules, bump version, pg_notify('lobby_events') in the same transaction (delivered on commit). SSE sends a full snapshot on connect and on every event; clients keep whichever of SSE/page data has the higher version.
 
 • The Prism mock needs --multiprocess=false (Prism 5.15 crashes otherwise).
-• error() thrown in a +server.ts endpoint renders the bare fallback page, not +error.svelte. Routes that must show a styled error page (auth callback, test stub) are page routes with a +page.server.ts load.
+• error() thrown in a +server.ts endpoint renders the bare fallback page, not +error.svelte. Routes that must show a styled error page (/g5api/connect, /g5api/connected) are page routes with a +page.server.ts load.
 • Hook types (Handle, ServerInit) come from '@sveltejs/kit/hooks', not '@sveltejs/kit'.
 • cookies.set/delete default to Secure on every host but localhost. RNG passes secure: isSecure(url) (auth/index.ts), true only over https, so a plain-HTTP LAN deployment (PUBLIC_URL=http://<lan name>) keeps working; the spec's Secure flag applies whenever PUBLIC_URL is https.
-• redirect() to another origin throws unless allowed: redirect(303, url, { external: ['https://steamcommunity.com'] }).
+• redirect() to another origin throws unless allowed: redirect(303, url, { external: [<that origin>] }).
 • ESLint enforces resolve() from '$app/paths' for internal hrefs.
 • Optional env vars must map '' to undefined: compose passes `VAR=` as an empty string.
 • Tests use a separate database (TEST_DATABASE_URL, name must end in _test), created and migrated on demand. DB-touching code takes a Db argument (src/lib/server/db/client.ts) so tests can pass the test DB; only routes/hooks import the app's db.
 • E2E: Playwright runs tests/support/prepare-e2e-db.ts (Node type stripping) before the preview server, then NODE_ENV=test only for preview. Never pkill -f a pattern that appears in your own shell command.
 
 Full stack (stack/, 2026-12-14)
-• stack/docker-compose.yml (project name rng-stack) runs the whole thing: rng (built from the repo), postgres, g5api (ghcr.io/phlexplexico/g5api:2.3.1.1, pinned to the spec version; bump both together), mariadb (yobasystems/alpine-mariadb, as G5API's own compose), redis, and a proxy. Secrets come from stack/.env (git-ignored; stack/.env.example documents them). Nothing but the proxy publishes a port.
+• stack/docker-compose.yml (project name rng-stack) runs the whole thing: rng (built from the repo), postgres, g5api (built from the deploy branch of github.com/aflyingcougar/G5API at a pinned commit: V2.3.1.1 plus the allowlist and auth fixes; bump it together with the spec), mariadb (yobasystems/alpine-mariadb, as G5API's own compose), redis, and a proxy. Secrets come from stack/.env (git-ignored; stack/.env.example documents them). Nothing but the proxy publishes a port.
 • Locally the proxy is nginx on http://localhost:8080 (stack/nginx/default.conf). Not port 80: Steam's Akamai edge answers 403 "Access Denied" to any OpenID login whose realm is bare http://localhost, 127.0.0.1 or https://localhost (checked 2026-12-15; :8080, rng.localhost and http://localhost/api pass). Routing: / → rng:3000 (unbuffered, for SSE), /api/ → g5api:3301/ (prefix stripped). A SWAG block (Let's Encrypt) is commented out in the compose file, with stack/swag/default.conf holding the same routing plus TLS. Caddy is no longer used. G5V is not part of the stack.
 • RNG's server reaches G5API at http://g5api:3301 (G5API_URL); browsers use PUBLIC_URL/api (G5API_PUBLIC_URL). G5API's CLIENTHOME is PUBLIC_URL/g5api/connected, APIURL is PUBLIC_URL/api. LOCALLOGINS=false (local register lets anyone claim any SteamID64).
 • G5API runs its DB migrations at start and exits if MariaDB isn't up; the mariadb healthcheck gates it.
@@ -305,32 +299,31 @@ G5API auth (decided 2026-12-14, to be built in M7)
 Findings from the G5API source (~/repos/G5API):
 • G5API authenticates a request in exactly two ways (Utils.ensureAuthenticated): the user-api header "<id>:<key>", or its passport session cookie G5API (Steam login or local login). express-bearer-token is loaded but unused. No scopes: either way the request acts as that user.
 • The session cookie is host-only, Path=/, no Domain, maxAge 24 h and not rolling (REDISTTL 86400). The browser therefore sends it to any app on the same hostname, whatever the path or port.
-• After Steam login (/auth/steam → /auth/steam/return) G5API always redirects to its CLIENTHOME config, with no return-to parameter. A first Steam login creates the G5API user automatically.
+• After Steam login (/auth/steam → /auth/steam/return) G5API always redirects to its CLIENTHOME config, with no return-to parameter (with ?loginError=not_allowed or login_failed on failure). A first Steam login creates the G5API user automatically.
 • Every Steam login resets the user's admin/super_admin flags from G5API's ADMINS/SUPERADMINS env.
 • POST /matches on a server needs one of: the server is public, the caller owns it, or the caller is a super admin. Plain admin is not enough. /servers/available shows non-admins only public servers and their own.
-• G5API has no allow-list: any Steam account can sign into it.
+• The deploy branch adds an allowlist: ALLOWEDSTEAMIDS, with ADMINS and SUPERADMINS always allowed (empty list: admins only). Accounts not on it are refused at sign-in, get false from /isloggedin, and 403 "This account is not allowed on this instance." from protected endpoints. A 403 can also mean "not the owner", so RNG shows G5API's message and never assumes the cause.
 • There is no headless Steam login: OpenID needs a person in a browser.
 
 How RNG uses it:
 • Deployment: RNG and G5API share one hostname, G5API under a path (https://host/api), so the browser sends the G5API cookie to RNG. G5API's CLIENTHOME points at an RNG page (e.g. https://host/g5api/connected). If G5API ever moves to its own hostname, this breaks (G5API would need a fork to set the cookie Domain).
-• Any action that calls G5API (launch, the server list, registering servers on /admin/servers) reads the G5API cookie from the incoming request and sends it as the Cookie header on the server-to-server calls. It is never stored, logged (g5api_calls included) or sent anywhere but G5API_URL.
-• Before showing those actions, RNG calls GET /isloggedin with the cookie. If it returns false, RNG shows "Connect to G5API": it remembers where the member was (in RNG's own session), sends them to /api/auth/steam, and the CLIENTHOME page sends them back. If the G5API user's steam_id differs from the RNG member's, RNG refuses and asks them to reconnect.
-• Any allow-listed member can create a lobby and launch. The member who presses Launch is the G5API owner of the teams and the match. Retries (by them or a later lobby admin) reuse stored team/match ids as before; an expired session mid-launch leaves the lobby in ready with "Connect to G5API".
+• Every request with the G5API cookie is resolved through GET /isloggedin in hooks.server.ts (auth/authenticate.ts) into locals.user and locals.g5Session. The cookie is never stored, logged (g5api_calls included) or sent anywhere but G5API_URL. /isloggedin also returns the user's G5API API key: only named fields are copied, and errors from that call quote none of the body.
+• false means signed out, and RNG drops the cookie. G5API being unreachable does not: guarded pages answer 503 and the home page says so. /healthz never asks G5API.
+• Any allow-listed member can create a lobby and launch. The member who presses Launch is the G5API owner of the teams and the match. Retries (by them or a later lobby admin) reuse stored team/match ids as before; an expired session mid-launch leaves the lobby in ready with "Your sign-in has expired".
 • Game servers are registered in G5API as public (public_server 1), so every member can launch on them; site admins still choose which ones RNG offers on /admin/servers.
 • Removed in M7: G5API_USER_ID, G5API_API_KEY, the user-api header in the client, and G5V_URL.
 
 Built (M7, 2026-12-14):
-• client.ts sends `cookie: G5API=<encodeURIComponent(session)>` and offers whoami() (GET /isloggedin: false → null). A 3xx means the session expired: "Connect to G5API again". connection.ts (env-free, unit-tested) turns a session into unconfigured/disconnected/mismatch/unreachable/connected; index.ts reads the cookie (g5Connection) and builds clients (g5api(session)).
+• client.ts sends `cookie: G5API=<encodeURIComponent(session)>` and offers whoami() (GET /isloggedin: false → null). A 3xx means the session expired: "Your sign-in has expired. Sign in again, then retry." index.ts builds clients: g5api(session), memberG5api(locals) and the anonymous g5apiPublic().
 • Env: G5API_URL (server-side) and G5API_PUBLIC_URL (browser-side, for /auth/steam and /logout; defaults to G5API_URL). They differ when RNG runs in docker, and in production if RNG's server uses G5API's internal address.
-• /g5api/connect?next=… (members only) stores next in the rng_g5_next cookie (10 min) and redirects to G5API's /auth/steam. /g5api/connected is G5API's CLIENTHOME: connected → back to next; otherwise a page explaining why (wrong Steam account with a G5API sign-out link, no session, unreachable).
-• The launch screen (lobby admin, ready) and /admin/servers show the G5Connect component and only call G5API once connected. The launch action re-checks the connection (g5_not_connected) before launchLobby.
+• /g5api/connect?next=… stores next in the rng_g5_next cookie (10 min) and redirects to G5API's /auth/steam. /g5api/connected is G5API's CLIENTHOME: signed in → back to next; otherwise a page explaining why (not on the list, incomplete, unreachable). "Sign out" links to G5API's /logout.
+• Site admin = G5API super admin (requireAdmin). Roles are stored in the G5API session at sign-in, so a change to SUPERADMINS applies at the next sign-in. The proxies add SameSite=Lax (and Secure under TLS) to the G5API cookie.
 • Servers (2026-12-15): servers/service.ts holds all server logic (adminServers, setServerEnabled moved there from launch.ts). /admin/servers/new registers via POST /servers with public_server 1 as the site admin's G5API account; G5API omits the id when RCON doesn't answer, so RNG finds it in /servers/myservers by ip+port. /admin/servers/<id> edits (PUT; an empty RCON field keeps the password) and deletes; owner or G5API super admin only (canManage). The list has a Check button (GET /servers/{id}/status; 408 offline and 412 outdated are answers, not errors). RCON passwords go to G5API only: never stored, logged, or sent back to the browser.
-• Server fixes (2026-12-20, FIXES.md): registering or editing a server refuses an address already registered (ServerConflict → 409): same port and the same host, or hosts that resolve to a shared IP (node:dns lookup; tests inject a resolver). G5API hides other owners' addresses from non-admins, so RNG keeps its own copy in game_servers.host/port (migration 0011): written on register and edit, and backfilled whenever /admin/servers lists addresses it can see. Recorded addresses only count while G5API still has that server id. Ownership: G5API's GET /servers gives non-admins no user_id, address or port, not even on their own servers, so servers/service.ts visibleServers() overlays /servers/myservers rows before canManage() compares user_id. The list has Delete (behind confirm()) only on servers this account owns, or any as a G5API super admin; it deletes in G5API and RNG and is refused while in use. Other owners' servers have no delete button and the server refuses it. A server G5API no longer has shows Remove, which only drops RNG's row. (A "hide" for others' servers existed briefly; migration 0012 drops game_servers.hidden.) The stack defaults G5API's SUPERADMINS to ADMIN_STEAM_IDS (G5API_SUPERADMINS overrides), so site admins can delete and free any server; G5API applies it at each Steam sign-in. "Free" on an in-use server cancels every open G5API match on it (GET /matches, then GET /matches/{id}/cancel; match owner or G5API admin), which is the only way G5API clears in_use: it frees a server only on the plugin's series_end or a cancel, so an in-game .endmatch on some MatchZy versions, or a match that never started, leaves it in use.
+• Server fixes (2026-12-20, FIXES.md): registering or editing a server refuses an address already registered (ServerConflict → 409): same port and the same host, or hosts that resolve to a shared IP (node:dns lookup; tests inject a resolver). G5API hides other owners' addresses from non-admins, so RNG keeps its own copy in game_servers.host/port (migration 0011): written on register and edit, and backfilled whenever /admin/servers lists addresses it can see. Recorded addresses only count while G5API still has that server id. Ownership: G5API's GET /servers gives non-admins no user_id, address or port, not even on their own servers, so servers/service.ts visibleServers() overlays /servers/myservers rows before canManage() compares user_id. The list has Delete (behind confirm()) only on servers this account owns, or any as a G5API super admin; it deletes in G5API and RNG and is refused while in use. Other owners' servers have no delete button and the server refuses it. A server G5API no longer has shows Remove, which only drops RNG's row. (A "hide" for others' servers existed briefly; migration 0012 drops game_servers.hidden.) Site admins are G5API super admins (G5API_SUPERADMINS in the stack), so they can delete and free any server; G5API applies it at each Steam sign-in. "Free" on an in-use server cancels every open G5API match on it (GET /matches, then GET /matches/{id}/cancel; match owner or G5API admin), which is the only way G5API clears in_use: it frees a server only on the plugin's series_end or a cancel, so an in-game .endmatch on some MatchZy versions, or a match that never started, leaves it in use.
 • Clipboard: navigator.clipboard is undefined on plain http (non-localhost), so copy buttons use lib/clipboard.ts (execCommand fallback, then a prompt()).
-• Allow-list entries are editable in place (updateAllowed): note, site admin, SteamID64. A SteamID64 change ends the old account's sessions; you can't change your own SteamID64/admin flag or demote the last admin.
 • Team names (2026-12-20): the lobby admin's chosen names live on lobbies.team1_name/team2_name (migration 0010) as well as lobby_teams, so they survive reset, re-roll and players leaving, and replace the defaults whenever teams form. The name box saves on change (blur/Enter) and shows Save/Saving…/Saved.
 • Map pool page: edits are tracked per row; a sticky bar shows the unsaved count and pool sizes, with Save all (?/updateAll, one transaction via updateMaps, all or nothing) and Discard.
 • Team names sent to G5API are filtered like MatchZy's RemoveSpecialCharacters (letters, digits, space, _ and -), falling back to Team A / Team B when nothing is left.
-• The lobby page shows a "Game servers" panel to every member before launch: enabled servers, free or in use. Decided 2026-12-20 (Dylan): members never connect to G5API for this. RNG asks G5API's public GET /matches with an anonymous client (g5apiPublic(), no cookie) and counts a server in use while it has an open match (no end_time, not cancelled/forfeit), which is what G5API's in_use tracks. That needs G5API_URL to reach G5API directly (as in the stack): the proxy 404s /api/matches. Only the lobby admin's launch screen (state ready) checks their G5API connection. It hides while the lobby admin's launch screen shows. The page reruns its load when the live snapshot changes lobby state, so the launch screen appears when a veto timer ends.
+• The lobby page shows a "Game servers" panel to every member before launch: enabled servers, free or in use. Decided 2026-12-20 (Dylan): RNG asks G5API's public GET /matches with an anonymous client (g5apiPublic(), no cookie) and counts a server in use while it has an open match (no end_time, not cancelled/forfeit), which is what G5API's in_use tracks. That needs G5API_URL to reach G5API directly (as in the stack): the proxy 404s /api/matches. Only the lobby admin's launch screen (state ready) asks as their own account. It hides while the lobby admin's launch screen shows. The page reruns its load when the live snapshot changes lobby state, so the launch screen appears when a veto timer ends.
 • Mock quirks: Prism's example server is id 0 owned by user 0 (the mock's /isloggedin user id is 0 to match), and its port is 0. The spec requires server_id >= 1 on /servers/{id}/status, so Check can't be E2E-tested against Prism.
-• Mock: scripts/g5api-mock.ts (Node type stripping, no deps) fakes /auth/steam (a form asking for a SteamID64, sets G5API=mock.<id>), /logout and /isloggedin, and proxies everything else to Prism. Compose: g5api-mock (node:24-alpine, port 4010) + g5api-prism (internal). E2E: Prism on 4012, the mock on 4011, CLIENT_HOME = the preview's /g5api/connected. The cookie reaches RNG because cookies ignore ports.
+• Mock: scripts/g5api-mock.ts (Node type stripping, no deps) fakes /auth/steam (a form with SteamID64, name, super admin and a "Refuse" button; sets the G5API cookie), /logout and /isloggedin, and proxies everything else to Prism. Compose: g5api-mock (node:24-alpine, port 4010) + g5api-prism (internal). E2E: Prism on 4012, the mock on 4011, CLIENT_HOME = the preview's /g5api/connected. The cookie reaches RNG because cookies ignore ports.
