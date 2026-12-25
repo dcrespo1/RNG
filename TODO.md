@@ -145,13 +145,6 @@ players on its own).
       fine (`docker volume rm pugmonkey_pgdata`).
 - [x] Rename the repo folder `~/repos/PUGmonkey` to `~/repos/RNG`.
 
-## Known test failures
-
-- [ ] `e2e/teams.e2e.ts` "random teams" fails about one run in three. After any form action,
-      SvelteKit moves focus to the page body once its refresh ends, but live updates show the new
-      controls sooner. The team name box loses focus just after "Lock teams" and saves early, so
-      the test misses "Saved". A lobby admin typing at that moment would save a half-typed name.
-
 ## G5API fork (fix there, not in RNG)
 
 Found while moving to the `deploy` branch (2026-12-24).
