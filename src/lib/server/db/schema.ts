@@ -25,36 +25,13 @@ const timestamps = {
 		.$onUpdate(() => new Date())
 };
 
-/** The allow-list. Only these SteamID64s may sign in. */
-export const allowedUsers = pgTable('allowed_users', {
-	steamId: text('steam_id').primaryKey(),
-	note: text('note'),
-	isAdmin: boolean('is_admin').notNull().default(false),
-	...timestamps
-});
-
-/** Profile cache, upserted from GetPlayerSummaries on each sign-in. */
+/** Profile cache, kept in step with the member's G5API account. Lobbies reference it. */
 export const users = pgTable('users', {
 	steamId: text('steam_id').primaryKey(),
 	personaName: text('persona_name').notNull(),
 	avatarUrl: text('avatar_url'),
-	lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
 	...timestamps
 });
-
-/** Server-side sessions. `id` is the SHA-256 of the cookie token; the token itself is never stored. */
-export const sessions = pgTable(
-	'sessions',
-	{
-		id: text('id').primaryKey(),
-		steamId: text('steam_id')
-			.notNull()
-			.references(() => users.steamId, { onDelete: 'cascade' }),
-		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-		...timestamps
-	},
-	(t) => [index('sessions_steam_id_idx').on(t.steamId)]
-);
 
 export const lobbyState = pgEnum('lobby_state', [
 	'open',

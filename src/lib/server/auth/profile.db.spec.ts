@@ -19,12 +19,11 @@ const me = {
 const row = async () => (await db.select().from(users).where(eq(users.steamId, me.steamId)))[0];
 
 describe('syncProfile', () => {
-	it('creates the users row, without a login time', async () => {
+	it('creates the users row', async () => {
 		await syncProfile(db, me);
 		expect(await row()).toMatchObject({
 			personaName: 'Dylan',
-			avatarUrl: me.avatarUrl,
-			lastLoginAt: null
+			avatarUrl: me.avatarUrl
 		});
 	});
 

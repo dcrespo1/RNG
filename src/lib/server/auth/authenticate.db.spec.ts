@@ -49,7 +49,7 @@ describe('authenticate', () => {
 		});
 		expect(g5.seen).toEqual([{ path: '/api/isloggedin', cookie: 'G5API=sess' }]);
 		const [row] = await db.select().from(users).where(eq(users.steamId, '76561198000000001'));
-		expect(row).toMatchObject({ personaName: 'Dylan', lastLoginAt: null });
+		expect(row).toMatchObject({ personaName: 'Dylan' });
 	});
 
 	it.each([
