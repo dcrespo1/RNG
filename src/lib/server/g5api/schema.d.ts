@@ -33,7 +33,7 @@ export interface paths {
 		};
 		/**
 		 * Current session user
-		 * @description Returns the logged-in user, or `false` when there is no session.
+		 * @description Returns the logged-in user, or `false` when there is no session or the account is not on the allowlist. The user includes their own API key.
 		 */
 		get: operations['isLoggedIn'];
 		put?: never;
@@ -73,7 +73,7 @@ export interface paths {
 		};
 		/**
 		 * Steam login callback
-		 * @description Steam redirects here after login. On success the session cookie is set and the browser is redirected to the configured `server.clientHome`.
+		 * @description Steam redirects here after login. On success the session cookie is set and the browser is redirected to the configured `server.clientHome`. A refused or cancelled login goes there too, with `?loginError=not_allowed` (the account is not on the allowlist) or `?loginError=login_failed`, and sets no user on the session.
 		 */
 		get: operations['steamReturn'];
 		put?: never;
@@ -237,7 +237,7 @@ export interface paths {
 		get: operations['listTeams'];
 		/**
 		 * Update a team
-		 * @description Owner or super admin. Players listed in `auth_name` are added or updated; super admins may reassign `user_id`.
+		 * @description Owner or super admin. Players listed in `auth_name` are added or updated; players left out stay on the roster. Null fields are ignored.
 		 */
 		put: operations['updateTeam'];
 		/** Create a team */
@@ -370,12 +370,12 @@ export interface paths {
 		};
 		/**
 		 * List servers
-		 * @description Admins see every server; super admins also receive RCON passwords. Regular users see public servers and their own.
+		 * @description Admins see every server; super admins also receive RCON passwords. Everyone else sees public servers only, without `user_id`, `ip_string`, `port` and `gotv_port`, even on their own; `/servers/myservers` has those.
 		 */
 		get: operations['listServers'];
 		/**
 		 * Update a server
-		 * @description Owner or super admin.
+		 * @description Owner or super admin. Null fields are ignored, so a field cannot be cleared.
 		 */
 		put: operations['updateServer'];
 		/**
@@ -474,7 +474,10 @@ export interface paths {
 			path?: never;
 			cookie?: never;
 		};
-		/** Check a server is online and up to date */
+		/**
+		 * Check a server is online and up to date
+		 * @description Owner or super admin.
+		 */
 		get: operations['getServerStatus'];
 		put?: never;
 		post?: never;
@@ -493,7 +496,7 @@ export interface paths {
 		};
 		/**
 		 * List matches
-		 * @description Public (non-private) matches.
+		 * @description Every match that isn't cancelled, private ones included.
 		 */
 		get: operations['listMatches'];
 		/**
@@ -505,7 +508,12 @@ export interface paths {
 		/**
 		 * Create a match
 		 * @description Creates a match and, unless `ignore_server` is true, loads it onto the game server
-		 *     (`get5_loadmatch_url`). Set `use_dathost: true` (without `server_id`) to provision a
+		 *     (`get5_loadmatch_url`). If the server does not answer over RCON, or its plugin is not
+		 *     free, the match is still created and answered with `200`, but it is not loaded and the
+		 *     server is not marked in use. If RCON fails after that check, the answer is `500` and the
+		 *     match is kept; the server may be left in use.
+		 *
+		 *     `server_id` is needed unless `ignore_server` or `use_dathost` is true. Set `use_dathost: true` (without `server_id`) to provision a
 		 *     DatHost server on the fly; this requires `PUT /dathost-config` first.
 		 */
 		post: operations['createMatch'];
@@ -736,7 +744,10 @@ export interface paths {
 			path?: never;
 			cookie?: never;
 		};
-		/** Cancel a match */
+		/**
+		 * Cancel a match
+		 * @description Owner, admin or super admin. Any signed-in user if the match has no server.
+		 */
 		get: operations['cancelMatch'];
 		put?: never;
 		post?: never;
@@ -2186,6 +2197,8 @@ export interface components {
 			medium_image?: string;
 			/** Format: uri */
 			large_image?: string;
+			/** @description The user's own API key, as `<user_id>:<api_key>`. Secret. */
+			api_key?: string;
 		};
 		User: components['schemas']['SessionUser'] & {
 			/** @description Only returned to the user themself or a super admin. */
@@ -2246,7 +2259,10 @@ export interface components {
 			ip_string?: string;
 			port?: number;
 			display_name?: string;
-			/** Format: password */
+			/**
+			 * Format: password
+			 * @description At most 48 bytes; stored encrypted.
+			 */
 			rcon_password?: string;
 			public_server?: components['schemas']['Flag'];
 			flag?: string;
@@ -2256,17 +2272,16 @@ export interface components {
 			id?: number;
 			user_id?: number;
 			in_use?: components['schemas']['Flag'];
-			ip_string?: string;
-			port?: number;
-			display_name?: string;
+			/** @description Owner's display name. */
+			name?: string | null;
+			ip_string?: string | null;
+			port?: number | null;
+			display_name?: string | null;
 			/** @description Only returned to privileged callers. */
-			rcon_password?: string;
+			rcon_password?: string | null;
 			public_server?: components['schemas']['Flag'];
-			flag?: string;
-			gotv_port?: number;
-			dathost_server_id?: string | null;
-			/** @description Provisioned on demand through DatHost. */
-			is_managed?: boolean;
+			flag?: string | null;
+			gotv_port?: number | null;
 		};
 		MatchInput: {
 			server_id?: number | null;
@@ -2349,6 +2364,41 @@ export interface components {
 			plugin_version?: string;
 			/** @description Only returned to the owner or a super admin. */
 			api_key?: string;
+		};
+		MatchListItem: {
+			id?: number;
+			user_id?: number;
+			/** @description Owner's display name. */
+			owner?: string | null;
+			server_id?: number | null;
+			team1_id?: number | null;
+			team2_id?: number | null;
+			winner?: number | null;
+			team1_score?: number;
+			team2_score?: number;
+			team1_series_score?: number | null;
+			team2_series_score?: number | null;
+			/** @description Score on one of the match's maps. */
+			team1_mapscore?: number | null;
+			/** @description Score on one of the match's maps. */
+			team2_mapscore?: number | null;
+			team1_string?: string | null;
+			team2_string?: string | null;
+			cancelled?: components['schemas']['Flag'];
+			forfeit?: components['schemas']['Flag'];
+			/** Format: date-time */
+			start_time?: string | null;
+			/** Format: date-time */
+			end_time?: string | null;
+			max_maps?: number;
+			title?: string | null;
+			skip_veto?: components['schemas']['Flag'];
+			private_match?: components['schemas']['Flag'];
+			enforce_teams?: components['schemas']['Flag'];
+			min_player_ready?: number;
+			season_id?: number | null;
+			is_pug?: components['schemas']['Flag'];
+			game?: components['schemas']['Game'];
 		};
 		/** @description Get5 match configuration (see Get5 docs, "Match Schema"). */
 		MatchConfig: {
@@ -2924,7 +2974,7 @@ export interface components {
 				'application/json': components['schemas']['SimpleResponse'];
 			};
 		};
-		/** @description Authenticated, but not allowed to perform this action. */
+		/** @description Authenticated, but not allowed to perform this action, or the account is not on the allowlist. */
 		Forbidden: {
 			headers: {
 				[name: string]: unknown;
@@ -3243,7 +3293,7 @@ export interface components {
 			content: {
 				'application/json': ({
 					id: number;
-					/** @description New owner (super admin only). */
+					/** @description New owner. */
 					user_id?: number;
 				} & components['schemas']['TeamInput'])[];
 			};
@@ -3266,7 +3316,7 @@ export interface components {
 			content: {
 				'application/json': ({
 					server_id: number;
-					/** @description New owner (super admin only). */
+					/** @description New owner. */
 					user_id?: number;
 				} & components['schemas']['ServerInput'])[];
 			};
@@ -3459,7 +3509,7 @@ export interface operations {
 		};
 		requestBody?: never;
 		responses: {
-			/** @description The session user, or `false`. */
+			/** @description The session user, or `false` when signed out or not on the allowlist. */
 			200: {
 				headers: {
 					[name: string]: unknown;
@@ -3486,6 +3536,15 @@ export interface operations {
 				};
 				content?: never;
 			};
+			/** @description Steam's OpenID endpoint could not be discovered. */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
 		};
 	};
 	steamReturn: {
@@ -3497,12 +3556,21 @@ export interface operations {
 		};
 		requestBody?: never;
 		responses: {
-			/** @description Redirect to the client home page (or `/` on failure). */
+			/** @description Redirect to the client home page, with `?loginError=` on failure. */
 			302: {
 				headers: {
 					[name: string]: unknown;
 				};
 				content?: never;
+			};
+			/** @description Steam's response could not be verified, or the Steam profile lookup failed. */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
 			};
 		};
 	};
@@ -3753,7 +3821,6 @@ export interface operations {
 			302: components['responses']['LoginRedirect'];
 			403: components['responses']['Forbidden'];
 			404: components['responses']['NotFound'];
-			412: components['responses']['NoData'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -3782,6 +3849,7 @@ export interface operations {
 				};
 			};
 			302: components['responses']['LoginRedirect'];
+			403: components['responses']['Forbidden'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -3936,6 +4004,7 @@ export interface operations {
 		responses: {
 			200: components['responses']['ServerList'];
 			302: components['responses']['LoginRedirect'];
+			403: components['responses']['Forbidden'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -3952,7 +4021,6 @@ export interface operations {
 			302: components['responses']['LoginRedirect'];
 			403: components['responses']['Forbidden'];
 			404: components['responses']['NotFound'];
-			412: components['responses']['NoData'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -3975,6 +4043,7 @@ export interface operations {
 				};
 			};
 			302: components['responses']['LoginRedirect'];
+			403: components['responses']['Forbidden'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -4035,6 +4104,7 @@ export interface operations {
 		responses: {
 			200: components['responses']['ServerList'];
 			302: components['responses']['LoginRedirect'];
+			403: components['responses']['Forbidden'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -4049,6 +4119,7 @@ export interface operations {
 		responses: {
 			200: components['responses']['ServerList'];
 			302: components['responses']['LoginRedirect'];
+			403: components['responses']['Forbidden'];
 			500: components['responses']['Error'];
 		};
 	};
@@ -4104,7 +4175,7 @@ export interface operations {
 			400: components['responses']['BadRequest'];
 			403: components['responses']['Forbidden'];
 			404: components['responses']['NotFound'];
-			/** @description Server did not respond over RCON in time. */
+			/** @description Server did not respond over RCON in time, or refused the RCON password. */
 			408: {
 				headers: {
 					[name: string]: unknown;
@@ -4113,7 +4184,7 @@ export interface operations {
 					'application/json': components['schemas']['SimpleResponse'];
 				};
 			};
-			/** @description Game server needs an update. */
+			/** @description Game server needs an update, or its version could not be checked. */
 			412: {
 				headers: {
 					[name: string]: unknown;
@@ -4137,7 +4208,17 @@ export interface operations {
 		};
 		requestBody?: never;
 		responses: {
-			200: components['responses']['MatchList'];
+			/** @description Matches. */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						matches?: components['schemas']['MatchListItem'][];
+					};
+				};
+			};
 			404: components['responses']['NotFound'];
 			500: components['responses']['Error'];
 		};
@@ -4179,7 +4260,7 @@ export interface operations {
 		};
 		requestBody: components['requestBodies']['MatchCreate'];
 		responses: {
-			/** @description Match created. */
+			/** @description Match created, but not necessarily loaded onto the server. */
 			200: {
 				headers: {
 					[name: string]: unknown;

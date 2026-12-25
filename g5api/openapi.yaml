@@ -32,6 +32,12 @@ info:
     Endpoints protected by user authentication do **not** return `401` when you are not
     logged in: they answer `302 Found` with a redirect to `/auth/steam`.
 
+    ## Allowlist
+    Only SteamID64s in `ALLOWEDSTEAMIDS`, `ADMINS` or `SUPERADMINS` may use this instance; with
+    an empty `ALLOWEDSTEAMIDS`, only admins and super admins may. Endpoints protected by user
+    authentication answer `403` with "This account is not allowed on this instance." to any
+    other account, even one that is still signed in.
+
     ## Roles
     Users carry `admin` and `super_admin` flags. Many endpoints return more data, or allow
     acting on other users' resources, when the caller is an admin or super admin. Those
@@ -117,12 +123,12 @@ paths:
     get:
       tags: [auth]
       summary: Current session user
-      description: Returns the logged-in user, or `false` when there is no session.
+      description: Returns the logged-in user, or `false` when there is no session or the account is not on the allowlist. The user includes their own API key.
       operationId: isLoggedIn
       security: []
       responses:
         '200':
-          description: The session user, or `false`.
+          description: The session user, or `false` when signed out or not on the allowlist.
           content:
             application/json:
               schema:
@@ -139,20 +145,31 @@ paths:
       security: []
       responses:
         '302': { description: Redirect to Steam. }
+        '500':
+          description: Steam's OpenID endpoint could not be discovered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /auth/steam/return:
     get:
       tags: [auth]
       summary: Steam login callback
-      description: Steam redirects here after login. On success the session cookie is set and the browser is redirected to the configured `server.clientHome`.
+      description: Steam redirects here after login. On success the session cookie is set and the browser is redirected to the configured `server.clientHome`. A refused or cancelled login goes there too, with `?loginError=not_allowed` (the account is not on the allowlist) or `?loginError=login_failed`, and sets no user on the session.
       operationId: steamReturn
       security: []
       responses:
-        '302': { description: Redirect to the client home page (or `/` on failure). }
+        '302': { description: 'Redirect to the client home page, with `?loginError=` on failure.' }
+        '500':
+          description: Steam's response could not be verified, or the Steam profile lookup failed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /logout:
     get:
       tags: [auth]
       summary: Log out
       operationId: logout
+      security: []
       responses:
         '302': { description: Session destroyed; redirect to `/`. }
   /login:
@@ -328,11 +345,12 @@ paths:
               schema: { $ref: '#/components/schemas/CreatedResponse' }
               example: { message: Team successfully inserted., id: 12 }
         '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/Error' }
     put:
       tags: [teams]
       summary: Update a team
-      description: Owner or super admin. Players listed in `auth_name` are added or updated; super admins may reassign `user_id`.
+      description: Owner or super admin. Players listed in `auth_name` are added or updated; players left out stay on the roster. Null fields are ignored.
       operationId: updateTeam
       requestBody: { $ref: '#/components/requestBodies/TeamUpdate' }
       responses:
@@ -340,7 +358,6 @@ paths:
         '302': { $ref: '#/components/responses/LoginRedirect' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '412': { $ref: '#/components/responses/NoData' }
         '500': { $ref: '#/components/responses/Error' }
     delete:
       tags: [teams]
@@ -461,11 +478,12 @@ paths:
     get:
       tags: [servers]
       summary: List servers
-      description: Admins see every server; super admins also receive RCON passwords. Regular users see public servers and their own.
+      description: Admins see every server; super admins also receive RCON passwords. Everyone else sees public servers only, without `user_id`, `ip_string`, `port` and `gotv_port`, even on their own; `/servers/myservers` has those.
       operationId: listServers
       responses:
         '200': { $ref: '#/components/responses/ServerList' }
         '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/Error' }
     post:
       tags: [servers]
@@ -480,11 +498,12 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/CreatedResponse' }
         '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/Error' }
     put:
       tags: [servers]
       summary: Update a server
-      description: Owner or super admin.
+      description: Owner or super admin. Null fields are ignored, so a field cannot be cleared.
       operationId: updateServer
       requestBody: { $ref: '#/components/requestBodies/ServerUpdate' }
       responses:
@@ -492,7 +511,6 @@ paths:
         '302': { $ref: '#/components/responses/LoginRedirect' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '412': { $ref: '#/components/responses/NoData' }
         '500': { $ref: '#/components/responses/Error' }
     delete:
       tags: [servers]
@@ -543,6 +561,7 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/ServerList' }
         '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/Error' }
   /servers/myservers:
     get:
@@ -552,6 +571,7 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/ServerList' }
         '302': { $ref: '#/components/responses/LoginRedirect' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/Error' }
   /servers/{server_id}:
     get:
@@ -577,6 +597,7 @@ paths:
     get:
       tags: [servers]
       summary: Check a server is online and up to date
+      description: Owner or super admin.
       operationId: getServerStatus
       parameters: [ { $ref: '#/components/parameters/ServerId' } ]
       responses:
@@ -590,12 +611,12 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '408':
-          description: Server did not respond over RCON in time.
+          description: Server did not respond over RCON in time, or refused the RCON password.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SimpleResponse' }
         '412':
-          description: Game server needs an update.
+          description: Game server needs an update, or its version could not be checked.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SimpleResponse' }
@@ -606,12 +627,19 @@ paths:
     get:
       tags: [matches]
       summary: List matches
-      description: Public (non-private) matches.
+      description: Every match that isn't cancelled, private ones included.
       operationId: listMatches
       security: []
       parameters: [ { $ref: '#/components/parameters/Ascending' } ]
       responses:
-        '200': { $ref: '#/components/responses/MatchList' }
+        '200':
+          description: Matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matches: { type: array, items: { $ref: '#/components/schemas/MatchListItem' } }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Error' }
     post:
@@ -619,13 +647,18 @@ paths:
       summary: Create a match
       description: |
         Creates a match and, unless `ignore_server` is true, loads it onto the game server
-        (`get5_loadmatch_url`). Set `use_dathost: true` (without `server_id`) to provision a
+        (`get5_loadmatch_url`). If the server does not answer over RCON, or its plugin is not
+        free, the match is still created and answered with `200`, but it is not loaded and the
+        server is not marked in use. If RCON fails after that check, the answer is `500` and the
+        match is kept; the server may be left in use.
+
+        `server_id` is needed unless `ignore_server` or `use_dathost` is true. Set `use_dathost: true` (without `server_id`) to provision a
         DatHost server on the fly; this requires `PUT /dathost-config` first.
       operationId: createMatch
       requestBody: { $ref: '#/components/requestBodies/MatchCreate' }
       responses:
         '200':
-          description: Match created.
+          description: Match created, but not necessarily loaded onto the server.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CreatedResponse' }
@@ -865,6 +898,7 @@ paths:
     get:
       tags: [match control]
       summary: Cancel a match
+      description: Owner, admin or super admin. Any signed-in user if the match has no server.
       operationId: cancelMatch
       parameters: [ { $ref: '#/components/parameters/MatchId' } ]
       responses:
@@ -2691,7 +2725,7 @@ components:
                   required: [id]
                   properties:
                     id: { type: integer }
-                    user_id: { type: integer, description: New owner (super admin only). }
+                    user_id: { type: integer, description: New owner. }
                 - $ref: '#/components/schemas/TeamInput'
     TeamDelete:
       required: true
@@ -2733,7 +2767,7 @@ components:
                   required: [server_id]
                   properties:
                     server_id: { type: integer }
-                    user_id: { type: integer, description: New owner (super admin only). }
+                    user_id: { type: integer, description: New owner. }
                 - $ref: '#/components/schemas/ServerInput'
     MatchCreate:
       required: true
@@ -2998,7 +3032,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/SimpleResponse' }
     Forbidden:
-      description: Authenticated, but not allowed to perform this action.
+      description: Authenticated, but not allowed to perform this action, or the account is not on the allowlist.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/SimpleResponse' }
@@ -3215,6 +3249,7 @@ components:
         small_image: { type: string, format: uri }
         medium_image: { type: string, format: uri }
         large_image: { type: string, format: uri }
+        api_key: { type: string, description: 'The user''s own API key, as `<user_id>:<api_key>`. Secret.' }
     User:
       allOf:
         - $ref: '#/components/schemas/SessionUser'
@@ -3262,10 +3297,10 @@ components:
     ServerInput:
       type: object
       properties:
-        ip_string: { type: string, description: IP or hostname. }
+        ip_string: { type: string, maxLength: 32, description: IP or hostname. }
         port: { type: integer }
-        display_name: { type: string }
-        rcon_password: { type: string, format: password }
+        display_name: { type: string, maxLength: 32 }
+        rcon_password: { type: string, format: password, maxLength: 48, description: At most 48 bytes; stored encrypted. }
         public_server: { $ref: '#/components/schemas/Flag' }
         flag: { type: string }
         gotv_port: { type: integer }
@@ -3275,15 +3310,14 @@ components:
         id: { type: integer }
         user_id: { type: integer }
         in_use: { $ref: '#/components/schemas/Flag' }
-        ip_string: { type: string }
-        port: { type: integer }
-        display_name: { type: string }
-        rcon_password: { type: string, description: Only returned to privileged callers. }
+        name: { type: [string, 'null'], description: Owner's display name. }
+        ip_string: { type: [string, 'null'] }
+        port: { type: [integer, 'null'] }
+        display_name: { type: [string, 'null'] }
+        rcon_password: { type: [string, 'null'], description: Only returned to privileged callers. }
         public_server: { $ref: '#/components/schemas/Flag' }
-        flag: { type: string }
-        gotv_port: { type: integer }
-        dathost_server_id: { type: [string, 'null'] }
-        is_managed: { type: boolean, description: Provisioned on demand through DatHost. }
+        flag: { type: [string, 'null'] }
+        gotv_port: { type: [integer, 'null'] }
 
     # ---- matches
     MatchInput:
@@ -3352,6 +3386,37 @@ components:
         game: { $ref: '#/components/schemas/Game' }
         plugin_version: { type: string }
         api_key: { type: string, description: Only returned to the owner or a super admin. }
+    MatchListItem:
+      type: object
+      properties:
+        id: { type: integer }
+        user_id: { type: integer }
+        owner: { type: [string, 'null'], description: Owner's display name. }
+        server_id: { type: [integer, 'null'] }
+        team1_id: { type: [integer, 'null'] }
+        team2_id: { type: [integer, 'null'] }
+        winner: { type: [integer, 'null'] }
+        team1_score: { type: integer }
+        team2_score: { type: integer }
+        team1_series_score: { type: [integer, 'null'] }
+        team2_series_score: { type: [integer, 'null'] }
+        team1_mapscore: { type: [integer, 'null'], description: Score on one of the match's maps. }
+        team2_mapscore: { type: [integer, 'null'], description: Score on one of the match's maps. }
+        team1_string: { type: [string, 'null'] }
+        team2_string: { type: [string, 'null'] }
+        cancelled: { $ref: '#/components/schemas/Flag' }
+        forfeit: { $ref: '#/components/schemas/Flag' }
+        start_time: { type: [string, 'null'], format: date-time }
+        end_time: { type: [string, 'null'], format: date-time }
+        max_maps: { type: integer }
+        title: { type: [string, 'null'] }
+        skip_veto: { $ref: '#/components/schemas/Flag' }
+        private_match: { $ref: '#/components/schemas/Flag' }
+        enforce_teams: { $ref: '#/components/schemas/Flag' }
+        min_player_ready: { type: integer }
+        season_id: { type: [integer, 'null'] }
+        is_pug: { $ref: '#/components/schemas/Flag' }
+        game: { $ref: '#/components/schemas/Game' }
     MatchConfig:
       type: object
       description: Get5 match configuration (see Get5 docs, "Match Schema").
