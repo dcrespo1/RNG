@@ -3,13 +3,41 @@ import { E2E } from '../tests/support/e2e-fixtures';
 import postgres from 'postgres';
 import { TEST_DATABASE_URL } from '../tests/support/test-db';
 
-type Who = { steamId: string; name: string };
+type Who = { steamId: string; name: string; superAdmin?: boolean };
 
-/** Signs in through the test-only Steam stub (NODE_ENV=test). */
-export function signInAs(page: Page, who: Who, next?: string) {
-	const q = new URLSearchParams({ steamid: who.steamId, name: who.name });
-	if (next) q.set('next', next);
-	return page.goto(`/auth/steam/test-login?${q}`);
+/** Starts RNG's sign-in, which lands on the mock G5API's form (scripts/g5api-mock.ts). */
+async function openSignIn(page: Page, next?: string) {
+	const q = next ? `?next=${encodeURIComponent(next)}` : '';
+	await page.goto(`/g5api/connect${q}`);
+}
+
+/** Waits for the mock G5API's form, signs in on it, and waits to be back on RNG. */
+export async function submitSignIn(page: Page, who: Who) {
+	await expect(page.getByRole('heading', { name: 'Mock G5API sign-in' })).toBeVisible();
+	const mock = new URL(page.url()).origin;
+	await page.getByLabel('SteamID64').fill(who.steamId);
+	await page.getByLabel('Name', { exact: true }).fill(who.name);
+	await page.getByLabel('Super admin').setChecked(who.superAdmin ?? false);
+	await page.getByRole('button', { name: 'Sign in to G5API' }).click();
+	await page.waitForURL((url) => url.origin !== mock);
+}
+
+export async function signInAs(page: Page, who: Who, next?: string) {
+	await openSignIn(page, next);
+	await submitSignIn(page, who);
+}
+
+/**
+ * Takes `who` off the mock G5API's allowlist by being refused a sign-in in `page`, and returns
+ * RNG's answer to the refused sign-in. Signing in as them again allows them.
+ */
+export async function refuseSignIn(page: Page, who: Who) {
+	await openSignIn(page);
+	await expect(page.getByRole('heading', { name: 'Mock G5API sign-in' })).toBeVisible();
+	await page.getByLabel('SteamID64').fill(who.steamId);
+	const answer = page.waitForResponse((r) => r.url().includes('loginError=not_allowed'));
+	await page.getByRole('button', { name: 'Refuse (not on the allowlist)' }).click();
+	return answer;
 }
 
 /** A fresh browser context (own cookies) signed in as `who`. */
@@ -30,7 +58,6 @@ export async function resetLobbies() {
 	}
 }
 
-/** Admin creates a lobby with the given settings, then everyone else joins as players. */
 /** Forget which servers site admins offered to lobbies (game_servers). */
 export async function resetServers() {
 	const sql = postgres(TEST_DATABASE_URL, { max: 1, onnotice: () => {} });
@@ -41,6 +68,7 @@ export async function resetServers() {
 	}
 }
 
+/** Admin creates a lobby with the given settings, then everyone else joins as players. */
 export async function lobbyWith(
 	browser: Browser,
 	size: number,
@@ -69,15 +97,4 @@ export async function lobbyWith(
 	}
 	await expect(admin.getByText(`Players ${size * 2}/${size * 2}`)).toBeVisible();
 	return { admin, code, pages };
-}
-
-/**
- * "Connect to G5API" through the mock's fake Steam sign-in (scripts/g5api-mock.ts), as `steamId`
- * (defaults to the member's own). Starts and ends on the current page.
- */
-export async function connectG5(page: Page, steamId: string) {
-	await page.getByRole('link', { name: 'Connect to G5API' }).click();
-	await expect(page.getByRole('heading', { name: 'Mock G5API sign-in' })).toBeVisible();
-	await page.getByLabel('SteamID64').fill(steamId);
-	await page.getByRole('button', { name: 'Sign in to G5API' }).click();
 }

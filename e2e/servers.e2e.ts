@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { E2E } from '../tests/support/e2e-fixtures';
-import { connectG5, lobbyWith, playerPage, resetLobbies, resetServers } from './helpers';
+import { lobbyWith, playerPage, resetLobbies, resetServers } from './helpers';
 
 test.beforeEach(async () => {
 	await resetLobbies();
@@ -14,9 +14,6 @@ test.beforeEach(async () => {
 test('site admins register a server in G5API, check it, and edit it', async ({ browser }) => {
 	const admin = await playerPage(browser, E2E.admin);
 	await admin.goto('/admin/servers/new');
-	await expect(admin.getByRole('textbox', { name: 'Name' })).toHaveCount(0);
-	await connectG5(admin, E2E.admin.steamId);
-	await expect(admin).toHaveURL(/\/admin\/servers\/new$/);
 
 	// Bad input is caught before G5API, and the form keeps what was typed.
 	await admin.getByLabel('Name').fill('Homelab');
@@ -57,19 +54,15 @@ test('the lobby shows which offered servers are free', async ({ browser }) => {
 	// A site admin offers Prism's server.
 	const site = await playerPage(browser, E2E.admin);
 	await site.goto('/admin/servers');
-	if (await site.getByRole('link', { name: 'Connect to G5API' }).isVisible()) {
-		await connectG5(site, E2E.admin.steamId);
-	}
 	const toggle = site.getByTestId('server-0').getByRole('button', { name: /^(Enable|Disable) / });
 	if ((await toggle.getAttribute('aria-label'))!.startsWith('Enable')) await toggle.click();
 	await expect(
 		site.getByTestId('server-0').getByRole('button', { name: /^Disable / })
 	).toBeVisible();
 
-	// Bob never connected to G5API, yet he sees whether it's free (from G5API's public match list).
+	// A plain member sees whether it's free (from G5API's public match list).
 	await bob.getByRole('button', { name: 'Refresh' }).click();
 	const status = bob.getByTestId('server-status');
 	await expect(status.getByTestId('lobby-server-0')).toContainText(/Free|In use/);
 	await expect(status.getByTestId('servers-free')).toBeVisible();
-	await expect(status.getByTestId('g5-connection')).toHaveCount(0);
 });

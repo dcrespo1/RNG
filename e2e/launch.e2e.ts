@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { E2E } from '../tests/support/e2e-fixtures';
-import { connectG5, lobbyWith, playerPage, resetLobbies } from './helpers';
+import { lobbyWith, playerPage, resetLobbies } from './helpers';
 
 test.beforeEach(resetLobbies);
 
@@ -9,10 +9,6 @@ const MOCK_SERVER = 'string';
 
 async function setServer(page: Page, enabled: boolean) {
 	await page.goto('/admin/servers');
-	if (await page.getByRole('link', { name: 'Connect to G5API' }).isVisible()) {
-		await connectG5(page, E2E.admin.steamId);
-		await expect(page).toHaveURL(/\/admin\/servers$/);
-	}
 	const row = page.getByTestId('server-0');
 	const toggle = row.getByRole('button', { name: new RegExp(`^(Enable|Disable) ${MOCK_SERVER}$`) });
 	if ((await toggle.getAttribute('aria-label'))!.startsWith(enabled ? 'Enable' : 'Disable')) {
@@ -35,26 +31,6 @@ async function readyLobby(browser: import('@playwright/test').Browser) {
 	return { admin, bob: pages[E2E.member.name] };
 }
 
-test('G5API calls need the member to connect with their own Steam account', async ({ browser }) => {
-	const admin = await playerPage(browser, E2E.admin);
-	await admin.goto('/admin/servers');
-	await expect(admin.getByTestId('g5-connection')).toContainText('Sign into G5API with Steam');
-	await expect(admin.getByTestId('server-0')).toHaveCount(0);
-
-	// Signed into G5API as someone else: refused, nothing listed.
-	await connectG5(admin, E2E.member.steamId);
-	await expect(admin.getByRole('heading', { name: 'Wrong Steam account' })).toBeVisible();
-	await admin.goto('/admin/servers');
-	await expect(admin.getByTestId('g5-connection')).toContainText('not your Steam account');
-	await expect(admin.getByTestId('server-0')).toHaveCount(0);
-
-	// The right account: back on the page it started from, acting as themself.
-	await connectG5(admin, E2E.admin.steamId);
-	await expect(admin).toHaveURL(/\/admin\/servers$/);
-	await expect(admin.getByTestId('g5-connection')).toContainText('Acting in G5API as');
-	await expect(admin.getByTestId('server-0')).toBeVisible();
-});
-
 test('site admins choose which G5API servers lobbies may use', async ({ browser }) => {
 	const admin = await playerPage(browser, E2E.admin);
 	await setServer(admin, true);
@@ -73,12 +49,8 @@ test('launch: the error is shown to everyone and the lobby stays ready; a retry 
 	await setServer(siteAdmin, true);
 	const { admin, bob } = await readyLobby(browser);
 
-	// Launching runs as the lobby admin's own G5API account: they connect first.
+	// Launching runs as the lobby admin's own G5API account, the one they signed in with.
 	await expect(admin.getByTestId('launch')).toBeVisible();
-	await expect(admin.getByLabel('Server')).toHaveCount(0);
-	const lobbyUrl = admin.url();
-	await connectG5(admin, E2E.admin.steamId);
-	await expect(admin).toHaveURL(lobbyUrl);
 	await expect(admin.getByLabel('Server')).toContainText(MOCK_SERVER);
 	await expect(bob.getByTestId('launch')).toContainText('Waiting for the lobby admin');
 

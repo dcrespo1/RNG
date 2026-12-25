@@ -36,13 +36,11 @@ export default defineConfig({
 			}
 		},
 		{
-			// NODE_ENV=test only for the running server (it enables the Steam stub), not for the build.
-			command: `node tests/support/prepare-e2e-db.ts && npm run build && NODE_ENV=test npm run preview -- --port ${PORT} --strictPort`,
+			command: `node tests/support/prepare-e2e-db.ts && npm run build && npm run preview -- --port ${PORT} --strictPort`,
 			port: PORT,
 			reuseExistingServer: false,
 			env: {
 				DATABASE_URL: TEST_DATABASE_URL,
-				ADMIN_STEAM_IDS: '',
 				MAP_IMAGE_IMPORT: 'off',
 				G5API_URL: `http://localhost:${MOCK_PORT}`
 			}
