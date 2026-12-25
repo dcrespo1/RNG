@@ -27,9 +27,14 @@ test('random teams: shuffle, re-roll, lock, rename and reset, all live', async (
 	await expect(bob.getByTestId('lobby-state')).toHaveText('Teams', { timeout: 1000 });
 	await expect(admin.getByRole('button', { name: 'Re-roll' })).toHaveCount(0);
 
+	// Typing and leaving the box saves the name on the server: no button press needed.
 	await admin.getByLabel('Name of team 1').fill('Monkeys');
-	await admin.getByRole('button', { name: 'Rename' }).first().click();
+	await expect(admin.getByTestId('rename-1')).toHaveText('Save');
+	await admin.getByLabel('Name of team 1').blur();
+	await expect(admin.getByTestId('rename-1')).toHaveText('Saved');
 	await expect(bob.getByTestId('team-name-1')).toHaveText('Monkeys', { timeout: 1000 });
+	await admin.reload();
+	await expect(admin.getByLabel('Name of team 1')).toHaveValue('Monkeys');
 	// Non-admins see names but can't edit them.
 	await expect(bob.getByLabel('Name of team 1')).toHaveCount(0);
 

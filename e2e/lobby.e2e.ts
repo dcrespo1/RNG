@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { E2E } from '../tests/support/e2e-fixtures';
-import { playerPage, resetLobbies, signInAs } from './helpers';
+import { playerPage, resetLobbies, submitSignIn } from './helpers';
 
 test.beforeEach(resetLobbies);
 
@@ -51,9 +51,10 @@ test('a share link works for a signed-out player (sign in, then back to the lobb
 	await expect(carl).toHaveURL(`/?next=${encodeURIComponent(`/lobby/${code}`)}`);
 	await expect(carl.getByRole('link', { name: 'Sign in through Steam' })).toHaveAttribute(
 		'href',
-		`/auth/steam/login?next=${encodeURIComponent(`/lobby/${code}`)}`
+		`/g5api/connect?next=${encodeURIComponent(`/lobby/${code}`)}`
 	);
-	await signInAs(carl, E2E.carl, `/lobby/${code}`);
+	await carl.getByRole('link', { name: 'Sign in through Steam' }).click();
+	await submitSignIn(carl, E2E.carl);
 	await expect(carl).toHaveURL(`/lobby/${code}`);
 	await carl.getByRole('button', { name: 'Join as player' }).click();
 	await expect(members(admin)).toHaveText([E2E.admin.name, E2E.carl.name], { timeout: 1000 });

@@ -1,97 +1,151 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import { E2E } from '../tests/support/e2e-fixtures';
-import { signInAs } from './helpers';
+import { playerPage, refuseSignIn, resetLobbies, signInAs, submitSignIn } from './helpers';
 
-test('the sign-in button sends you to Steam OpenID', async ({ request }) => {
-	const res = await request.get('/auth/steam/login', { maxRedirects: 0 });
-	expect(res.status()).toBe(303);
-	const to = new URL(res.headers()['location']);
-	expect(to.origin + to.pathname).toBe('https://steamcommunity.com/openid/login');
-	expect(to.searchParams.get('openid.return_to')).toMatch(/\/auth\/steam\/callback$/);
+test.beforeEach(resetLobbies);
+
+const signInLink = (page: Page) => page.getByRole('link', { name: 'Sign in through Steam' });
+const g5Cookie = async (page: Page) =>
+	(await page.context().cookies()).find((c) => c.name === 'G5API');
+
+async function expectSignedOut(page: Page) {
+	await expect(signInLink(page)).toBeVisible();
+	await expect(page.getByTestId('current-user')).toHaveCount(0);
+}
+
+test("the sign-in link leads to G5API's Steam sign-in", async ({ page }) => {
+	await page.goto('/');
+	await signInLink(page).click();
+	await expect(page.getByRole('heading', { name: 'Mock G5API sign-in' })).toBeVisible();
+	expect(new URL(page.url()).pathname).toBe('/auth/steam');
 });
 
-test('an allow-listed member signs in, sees their name, and signs out', async ({ page }) => {
-	await signInAs(page, E2E.member);
+test('a member signs in, sees their name and no admin links, and signs out', async ({ page }) => {
+	await page.goto('/');
+	await signInLink(page).click();
+	await submitSignIn(page, E2E.member);
+	await expect(page).toHaveURL('/');
 	await expect(page.getByTestId('current-user')).toContainText(E2E.member.name);
 	await expect(page.getByTestId('persona-name')).toHaveText(E2E.member.name);
-	await expect(page.getByRole('link', { name: 'Allow-list' })).toHaveCount(0);
+	for (const name of ['Maps', 'Servers', 'Allow-list'])
+		await expect(page.getByRole('link', { name })).toHaveCount(0);
 
-	await page.getByRole('button', { name: 'Sign out' }).click();
-	await expect(page.getByRole('link', { name: 'Sign in through Steam' })).toBeVisible();
-	expect((await page.context().cookies()).find((c) => c.name === 'rng_session')).toBeUndefined();
+	await page.getByRole('link', { name: 'Sign out' }).click();
+	await expect(page).toHaveURL('/');
+	await expectSignedOut(page);
+	expect(await g5Cookie(page)).toBeUndefined();
 });
 
-test('a SteamID64 not on the list gets 403 and no cookie', async ({ page }) => {
-	const res = await signInAs(page, E2E.stranger);
-	expect(res?.status()).toBe(403);
+test('a refused account gets the "You\'re not on the list" page and no session', async ({
+	page
+}) => {
+	const res = await refuseSignIn(page, E2E.stranger);
+	expect(res.status()).toBe(403);
 	await expect(page.getByRole('heading', { name: "You're not on the list" })).toBeVisible();
-	expect(await page.context().cookies()).toHaveLength(0);
+
+	await page.goto('/');
+	await expectSignedOut(page);
+	expect(await g5Cookie(page)).toBeUndefined();
 });
 
-test('a forged Steam callback is rejected', async ({ page }) => {
-	const forged = 'https://steamcommunity.com/openid/id/76561198000000001';
-	const q = new URLSearchParams({
-		'openid.ns': 'http://specs.openid.net/auth/2.0',
-		'openid.mode': 'id_res',
-		'openid.op_endpoint': 'https://evil.example/openid/login',
-		'openid.claimed_id': forged,
-		'openid.identity': forged
-	});
-	const res = await page.goto(`/auth/steam/callback?${q}`);
-	expect(res?.status()).toBe(401);
-	expect(await page.context().cookies()).toHaveLength(0);
+test("any other failed sign-in says it didn't complete and offers another try", async ({
+	page
+}) => {
+	await page.goto('/g5api/connected?loginError=login_failed');
+	await expect(page.getByRole('heading', { name: "G5API sign-in didn't complete" })).toBeVisible();
+	await page.getByRole('link', { name: 'Connect to G5API again' }).click();
+	await submitSignIn(page, E2E.member);
+	await expect(page.getByTestId('current-user')).toContainText(E2E.member.name);
 });
 
-test('members cannot open the admin page', async ({ page }) => {
-	await signInAs(page, E2E.member);
-	const res = await page.goto('/admin/allowlist');
-	expect(res?.status()).toBe(403);
-});
-
-test('admin adds a player, and removing them ends their session on the next request', async ({
+test('removing someone signs them out on their next request, until they are allowed again', async ({
 	browser
 }) => {
-	const adminCtx = await browser.newContext();
-	const guestCtx = await browser.newContext();
-	const admin = await adminCtx.newPage();
-	const guest = await guestCtx.newPage();
-
-	// Not on the list yet.
-	expect((await signInAs(guest, E2E.guest))?.status()).toBe(403);
-
-	await signInAs(admin, E2E.admin);
-	await admin.getByRole('link', { name: 'Allow-list' }).click();
-	await admin
-		.getByLabel('SteamID64 or profile URL')
-		.fill(`https://steamcommunity.com/profiles/${E2E.guest.steamId}/`);
-	await admin.getByLabel('Note').fill('friend of Bob');
-	await admin.getByRole('button', { name: 'Add' }).click();
-	const row = admin.getByTestId(`allow-row-${E2E.guest.steamId}`);
-	await expect(row).toContainText('friend of Bob');
-
-	// Now the guest can sign in.
-	await signInAs(guest, E2E.guest);
+	const guest = await playerPage(browser, E2E.guest);
 	await expect(guest.getByTestId('current-user')).toContainText(E2E.guest.name);
 
-	await row.getByRole('button', { name: 'Remove' }).click();
-	await expect(row).toHaveCount(0);
+	const elsewhere = await (await browser.newContext()).newPage();
+	await refuseSignIn(elsewhere, E2E.guest);
 
-	// The guest's very next request is anonymous.
 	await guest.reload();
-	await expect(guest.getByRole('link', { name: 'Sign in through Steam' })).toBeVisible();
-	await expect(guest.getByTestId('current-user')).toHaveCount(0);
+	await expectSignedOut(guest);
+	expect(await g5Cookie(guest)).toBeUndefined();
 
-	await adminCtx.close();
-	await guestCtx.close();
+	await signInAs(guest, E2E.guest);
+	await expect(guest.getByTestId('current-user')).toContainText(E2E.guest.name);
 });
 
-test('the admin page validates input and refuses duplicates', async ({ page }) => {
+// A session that ends while a page is open shows on the next click, without a reload.
+async function removeWhileOnHomePage(browser: Browser, who: typeof E2E.admin | typeof E2E.guest) {
+	const page = await playerPage(browser, who);
+	// Hydrated, so what follows stays in the same document.
+	await page.waitForLoadState('networkidle');
+	await page.evaluate(() => ((window as { sameDocument?: boolean }).sameDocument = true));
+	await refuseSignIn(await (await browser.newContext()).newPage(), who);
+	return page;
+}
+const sameDocument = (page: Page) =>
+	page.evaluate(() => (window as { sameDocument?: boolean }).sameDocument);
+
+test('a removed admin following a link from the home page is shown as signed out', async ({
+	browser
+}) => {
+	const admin = await removeWhileOnHomePage(browser, E2E.admin);
+
+	await admin.getByRole('link', { name: 'Maps' }).click();
+	await expectSignedOut(admin);
+	expect(await sameDocument(admin)).toBe(true);
+
+	await signInLink(admin).click();
+	await submitSignIn(admin, E2E.admin);
+	await expect(admin).toHaveURL('/admin/maps');
+});
+
+test('a removed member submitting a form on the home page is shown as signed out', async ({
+	browser
+}) => {
+	const guest = await removeWhileOnHomePage(browser, E2E.guest);
+
+	await guest.getByRole('button', { name: 'Create a lobby' }).click();
+	await expectSignedOut(guest);
+	expect(await sameDocument(guest)).toBe(true);
+});
+
+test('site admin pages are for G5API super admins', async ({ browser }) => {
+	const bob = await playerPage(browser, E2E.member);
+	for (const path of ['/admin/maps', '/admin/servers'])
+		expect((await bob.goto(path))?.status(), path).toBe(403);
+
+	const admin = await playerPage(browser, E2E.admin);
+	for (const name of ['Maps', 'Servers'])
+		await expect(admin.getByRole('link', { name })).toBeVisible();
+	await expect(admin.getByRole('link', { name: 'Allow-list' })).toHaveCount(0);
+	expect((await admin.goto('/admin/allowlist'))?.status()).toBe(404);
+});
+
+test('an off-site next lands on the home page', async ({ page }) => {
+	await signInAs(page, E2E.member, '//evil.example');
+	await expect(page).toHaveURL('/');
+	await expect(page.getByTestId('current-user')).toContainText(E2E.member.name);
+});
+
+test("pages never contain the user's G5API key or session cookie", async ({ page }) => {
 	await signInAs(page, E2E.admin);
-	await page.goto('/admin/allowlist');
-	await page.getByLabel('SteamID64 or profile URL').fill('12345');
-	await page.getByRole('button', { name: 'Add' }).click();
-	await expect(page.getByRole('alert')).toContainText('Not a SteamID64');
-	await page.getByLabel('SteamID64 or profile URL').fill(E2E.member.steamId);
-	await page.getByRole('button', { name: 'Add' }).click();
-	await expect(page.getByRole('alert')).toContainText('already on the list');
+	await page.getByRole('button', { name: 'Create a lobby' }).click();
+	await expect(page).toHaveURL(/\/lobby\/[A-Z2-9]{6}$/);
+	const lobby = new URL(page.url()).pathname;
+	const session = (await g5Cookie(page))!.value;
+
+	const pages = ['/', lobby, '/admin/maps', '/admin/servers', '/admin/servers/new'];
+	for (const path of pages) {
+		for (const url of [path, `${path.replace(/\/$/, '')}/__data.json`]) {
+			const res = await page.request.get(url);
+			expect(res.status(), url).toBe(200);
+			const body = await res.text();
+			// The response is the signed-in one.
+			expect(body, url).toContain(E2E.admin.name);
+			expect(body, url).not.toContain('mock-secret-api-key');
+			expect(body, url).not.toContain(session);
+		}
+	}
 });

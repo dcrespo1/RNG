@@ -1,11 +1,56 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import MapCard from '#lib/components/MapCard.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
-	const fivePool = $derived(data.maps.filter((m) => m.active).length);
-	const wingPool = $derived(data.maps.filter((m) => m.wingman).length);
+
+	type Edit = { displayName: string; active: boolean; wingman: boolean };
+	/** Unsaved edits, by map id. A row is dirty while it differs from what the server has. */
+	let edits = $state<Record<number, Edit>>({});
+	const saved = (id: number): Edit => {
+		const m = data.maps.find((x) => x.id === id)!;
+		return { displayName: m.displayName, active: m.active, wingman: m.wingman };
+	};
+	const current = (id: number): Edit => edits[id] ?? saved(id);
+	function edit(id: number, patch: Partial<Edit>) {
+		const next = { ...current(id), ...patch };
+		const base = saved(id);
+		if (
+			next.displayName === base.displayName &&
+			next.active === base.active &&
+			next.wingman === base.wingman
+		) {
+			delete edits[id];
+		} else {
+			edits[id] = next;
+		}
+	}
+	// Edits the server already has (after a save or a reload) stop counting as unsaved. Runs when
+	// the server's list changes; reads `edits` untracked so it never re-runs on its own writes.
+	$effect(() => {
+		const maps = data.maps;
+		untrack(() => {
+			for (const key of Object.keys(edits)) {
+				const id = Number(key);
+				const m = maps.find((x) => x.id === id);
+				const e = edits[id];
+				if (
+					!m ||
+					(e.displayName === m.displayName && e.active === m.active && e.wingman === m.wingman)
+				) {
+					delete edits[id];
+				}
+			}
+		});
+	});
+	const dirty = $derived(Object.keys(edits).map(Number));
+	const changes = $derived(JSON.stringify(dirty.map((id) => ({ id, ...edits[id] }))));
+	let savingAll = $state(false);
+
+	const fivePool = $derived(data.maps.filter((m) => current(m.id).active).length);
+	const wingPool = $derived(data.maps.filter((m) => current(m.id).wingman).length);
 </script>
 
 <svelte:head>
@@ -99,56 +144,66 @@
 
 	<ol class="grid gap-3">
 		{#each data.maps as m, i (m.id)}
+			{@const e = current(m.id)}
 			<li
 				class="grid gap-4 rounded-lg border border-neutral-800 p-3 md:grid-cols-[12rem_1fr]"
 				data-testid="pool-row-{m.name}"
 			>
 				<MapCard map={m} dimmed={!m.active && !m.wingman} />
 				<div class="grid content-between gap-3">
-					{#key `${m.displayName}${m.active}${m.wingman}`}
-						<form
-							method="POST"
-							action="?/update"
-							use:enhance
-							class="flex flex-wrap items-end gap-3"
+					<form
+						method="POST"
+						action="?/update"
+						use:enhance={() =>
+							async ({ update }) => {
+								await update({ reset: false });
+							}}
+						class="flex flex-wrap items-end gap-3"
+					>
+						<input type="hidden" name="id" value={m.id} />
+						<label class="grid gap-1 text-sm">
+							Display name
+							<input
+								name="displayName"
+								value={e.displayName}
+								oninput={(ev) => edit(m.id, { displayName: ev.currentTarget.value })}
+								required
+								maxlength="32"
+								class="rounded-md border-neutral-700 bg-neutral-900"
+							/>
+						</label>
+						<label class="flex items-center gap-2 pb-2 text-sm">
+							<input
+								type="checkbox"
+								name="active"
+								checked={e.active}
+								onchange={(ev) => edit(m.id, { active: ev.currentTarget.checked })}
+								class="rounded border-neutral-700 bg-neutral-900"
+								aria-label="{m.displayName} in 5v5 pool"
+							/> 5v5
+						</label>
+						<label class="flex items-center gap-2 pb-2 text-sm">
+							<input
+								type="checkbox"
+								name="wingman"
+								checked={e.wingman}
+								onchange={(ev) => edit(m.id, { wingman: ev.currentTarget.checked })}
+								class="rounded border-neutral-700 bg-neutral-900"
+								aria-label="{m.displayName} in Wingman pool"
+							/> Wingman
+						</label>
+						<button
+							class="rounded-md px-3 py-2 text-sm {edits[m.id]
+								? 'bg-sky-500 font-semibold text-sky-950 hover:bg-sky-400'
+								: 'bg-neutral-800 hover:bg-neutral-700'}"
+							aria-label="Save {m.displayName}"
 						>
-							<input type="hidden" name="id" value={m.id} />
-							<label class="grid gap-1 text-sm">
-								Display name
-								<input
-									name="displayName"
-									value={m.displayName}
-									required
-									maxlength="32"
-									class="rounded-md border-neutral-700 bg-neutral-900"
-								/>
-							</label>
-							<label class="flex items-center gap-2 pb-2 text-sm">
-								<input
-									type="checkbox"
-									name="active"
-									checked={m.active}
-									class="rounded border-neutral-700 bg-neutral-900"
-									aria-label="{m.displayName} in 5v5 pool"
-								/> 5v5
-							</label>
-							<label class="flex items-center gap-2 pb-2 text-sm">
-								<input
-									type="checkbox"
-									name="wingman"
-									checked={m.wingman}
-									class="rounded border-neutral-700 bg-neutral-900"
-									aria-label="{m.displayName} in Wingman pool"
-								/> Wingman
-							</label>
-							<button
-								class="rounded-md bg-neutral-800 px-3 py-2 text-sm hover:bg-neutral-700"
-								aria-label="Save {m.displayName}"
-							>
-								Save
-							</button>
-						</form>
-					{/key}
+							Save
+						</button>
+						{#if edits[m.id]}
+							<span class="pb-2 text-xs text-sky-300">Unsaved</span>
+						{/if}
+					</form>
 
 					<div class="flex flex-wrap items-center gap-3 text-sm">
 						<form method="POST" action="?/move" use:enhance class="flex gap-1">
@@ -224,4 +279,46 @@
 			</li>
 		{/each}
 	</ol>
+	{#if dirty.length}
+		<div
+			class="sticky bottom-4 z-10 flex flex-wrap items-center gap-3 rounded-lg border border-sky-800 bg-neutral-950/95 px-4 py-3 shadow-lg"
+			data-testid="save-all-bar"
+		>
+			<p class="mr-auto text-sm">
+				{dirty.length} unsaved change{dirty.length === 1 ? '' : 's'} ·
+				<span class={fivePool === 7 ? 'text-neutral-400' : 'text-amber-300'}>
+					5v5 pool: {fivePool} map{fivePool === 1 ? '' : 's'}{fivePool === 7
+						? ''
+						: ' (the standard veto needs 7)'}
+				</span>
+				<span class="text-neutral-400">· Wingman pool: {wingPool}</span>
+			</p>
+			<button
+				type="button"
+				onclick={() => (edits = {})}
+				class="rounded-md bg-neutral-800 px-3 py-2 text-sm hover:bg-neutral-700"
+			>
+				Discard
+			</button>
+			<form
+				method="POST"
+				action="?/updateAll"
+				use:enhance={() => {
+					savingAll = true;
+					return async ({ update }) => {
+						await update({ reset: false });
+						savingAll = false;
+					};
+				}}
+			>
+				<input type="hidden" name="changes" value={changes} />
+				<button
+					disabled={savingAll}
+					class="rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-sky-950 hover:bg-sky-400 disabled:opacity-50"
+				>
+					{savingAll ? 'Saving…' : 'Save all'}
+				</button>
+			</form>
+		</div>
+	{/if}
 </main>

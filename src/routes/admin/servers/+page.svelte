@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -27,14 +26,12 @@
 				G5API (servers registered here always are).
 			</p>
 		</div>
-		{#if data.connection.status === 'connected'}
-			<a
-				href={resolve('/admin/servers/new')}
-				class="rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-sky-950 hover:bg-sky-400"
-			>
-				Register a server
-			</a>
-		{/if}
+		<a
+			href={resolve('/admin/servers/new')}
+			class="rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-sky-950 hover:bg-sky-400"
+		>
+			Register a server
+		</a>
 	</div>
 
 	{#if form?.error}
@@ -56,11 +53,23 @@
 		</p>
 	{/if}
 
-	<G5Connect connection={data.connection} />
+	{#if form?.removed}
+		<p class="rounded-md bg-emerald-950 px-4 py-2 text-sm text-emerald-200" data-testid="removed">
+			Server #{form.removed.id}
+			{form.removed.how === 'deleted' ? 'deleted from G5API and RNG.' : 'removed from RNG.'}
+		</p>
+	{/if}
 
-	{#if data.connection.status !== 'connected'}
-		<!-- Nothing to list until the site admin is connected to G5API. -->
-	{:else if data.error}
+	{#if form?.freed}
+		<p class="rounded-md bg-emerald-950 px-4 py-2 text-sm text-emerald-200" data-testid="freed">
+			Server #{form.freed.id} is free again: cancelled G5API match{form.freed.matches.length === 1
+				? ''
+				: 'es'}
+			{form.freed.matches.map((m) => `#${m}`).join(', ')}.
+		</p>
+	{/if}
+
+	{#if data.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 			Couldn't load servers from G5API: {data.error}
 		</p>
@@ -99,6 +108,27 @@
 					{/if}
 					{#if s.inUse}
 						<span class="rounded bg-neutral-800 px-2 py-0.5 text-xs">In use</span>
+						<form
+							method="POST"
+							action="?/free"
+							use:enhance={({ cancel }) => {
+								if (
+									!confirm(
+										`Free ${s.name}? This cancels the G5API match still open on it, and ends it on the server if it is loaded there.`
+									)
+								)
+									cancel();
+							}}
+						>
+							<input type="hidden" name="id" value={s.id} />
+							<button
+								aria-label="Free {s.name}"
+								title="G5API still marks this server in use. Cancel the open match on it."
+								class="rounded-md bg-neutral-800 px-3 py-1.5 text-sm hover:bg-neutral-700"
+							>
+								Free
+							</button>
+						</form>
 					{/if}
 					{#if checked}
 						<span
@@ -139,6 +169,33 @@
 									: 'bg-neutral-800 hover:bg-neutral-700'}"
 							>
 								{s.enabled ? 'Enabled' : 'Enable'}
+							</button>
+						</form>
+					{/if}
+					<!-- Only the owner (or a G5API super admin) may delete; others' servers just stay listed. -->
+					{#if s.manageable || s.missing}
+						<form
+							method="POST"
+							action="?/remove"
+							use:enhance={({ cancel }) => {
+								if (
+									!confirm(
+										s.missing
+											? `Remove ${s.name} (#${s.id}) from RNG? G5API no longer has it.`
+											: `Delete ${s.name} (#${s.id}) from G5API and RNG? This can't be undone.`
+									)
+								)
+									cancel();
+							}}
+						>
+							<input type="hidden" name="id" value={s.id} />
+							<button
+								aria-label="{s.missing ? 'Remove' : 'Delete'} {s.name}"
+								disabled={!s.missing && s.inUse}
+								title={!s.missing && s.inUse ? 'Free the server first.' : undefined}
+								class="rounded-md bg-red-900 px-3 py-1.5 text-sm text-red-100 hover:bg-red-800 disabled:opacity-50"
+							>
+								{s.missing ? 'Remove' : 'Delete'}
 							</button>
 						</form>
 					{/if}

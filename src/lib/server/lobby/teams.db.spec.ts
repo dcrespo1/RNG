@@ -1,4 +1,5 @@
 // Team assignment (random + draft) through the lobby service, on a real Postgres.
+import { teamPayload } from './launch-payload';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../db/client';
 import { users } from '../db/schema';
@@ -229,6 +230,12 @@ describe('captains draft', () => {
 		expect(s.members.every((m) => m.team === null && m.pickIndex === null)).toBe(true);
 		expect(await resetToSetup(db, id, ADMIN)).toEqual({ ok: false, error: 'already_in_setup' });
 		ok(await startDraft(db, id, ADMIN));
+		// The chosen name outlives the reset; the other team gets its default again.
+		const again = await snap(id);
+		expect(again.teams?.[1]).toBe('Monkeys');
+		expect(again.teams?.[2]).toMatch(/^team_/);
+		// And it is what G5API (and so the game server) gets.
+		expect(teamPayload(again, 1).name).toBe('Monkeys');
 	});
 
 	it('random-mode actions are refused in draft mode and vice versa', async () => {

@@ -71,7 +71,9 @@ function fakeG5(faults: Fault[] = [], hooks: { beforeMatch?: () => Promise<void>
 					headers: { location: '/auth/steam' }
 				});
 			}
-			return Response.json({ message: 'Something broke.' }, { status: fault.status });
+			const message =
+				fault.status === 403 ? 'This account is not allowed on this instance.' : 'Something broke.';
+			return Response.json({ message }, { status: fault.status });
 		}
 		const servers = [
 			{
@@ -94,6 +96,8 @@ function fakeG5(faults: Fault[] = [], hooks: { beforeMatch?: () => Promise<void>
 		switch (key) {
 			case 'GET /servers':
 				return Response.json({ servers });
+			case 'GET /servers/myservers':
+				return Response.json({ servers: [] });
 			case 'GET /servers/available':
 				return Response.json({ servers: servers.filter((s) => !s.in_use) });
 			case 'POST /teams':
@@ -190,7 +194,8 @@ describe('launch', () => {
 		['creating team 1', { at: 'POST /teams', status: 500 }],
 		['creating team 2', { at: 'POST /teams', status: 'network', nth: 2 }],
 		['creating the match', { at: 'POST /matches', status: 500 }],
-		['auth (302 to login)', { at: 'POST /matches', status: 302 }]
+		['auth (302 to login)', { at: 'POST /matches', status: 302 }],
+		['the allow-list (403)', { at: 'POST /matches', status: 403 }]
 	];
 	for (const [name, fault] of steps) {
 		it(`a failure ${name} keeps the lobby ready with the error; a retry creates no duplicates`, async () => {
@@ -204,7 +209,12 @@ describe('launch', () => {
 			expect(s.launch.launching).toBe(false);
 			expect(s.launch.error).toBeTruthy();
 			if (!first.ok) expect(s.launch.error).toBe(first.message);
-			if (fault.status === 302) expect(s.launch.error).toContain('Connect to G5API again');
+			if (fault.status === 302) {
+				expect(s.launch.error).toBe('Your sign-in has expired. Sign in again, then retry.');
+			}
+			if (fault.status === 403) {
+				expect(s.launch.error).toContain('This account is not allowed on this instance.');
+			}
 			expect((await calls(id)).some((c) => c.error)).toBe(true);
 
 			ok(await launchLobby(db, g5.factory, id, ADMIN, SERVER));
@@ -215,6 +225,8 @@ describe('launch', () => {
 			const created = g5.seen.filter((x) => x.method === 'POST' && x.path === '/teams').length;
 			expect(created - (fault.at === 'POST /teams' ? 1 : 0)).toBe(2);
 			expect(g5.count('POST /matches') - (fault.at === 'POST /matches' ? 1 : 0)).toBe(1);
+			// Teams stored before the match failed are updated in place by the retry.
+			if (fault.at === 'POST /matches') expect(g5.count('PUT /teams')).toBe(2);
 		});
 	}
 
@@ -247,14 +259,11 @@ describe('launch', () => {
 		expect((await snap(id)).state).toBe('launched');
 	});
 
-	it('refuses non-admins, lobbies not ready, disabled or busy servers, and a missing config', async () => {
+	it('refuses non-admins, lobbies not ready, disabled or busy servers', async () => {
 		const id = await readyLobby();
 		const g5 = fakeG5();
 		expect(await launchLobby(db, g5.factory, id, P[1], SERVER)).toMatchObject({
 			error: 'not_lobby_admin'
-		});
-		expect(await launchLobby(db, () => null, id, ADMIN, SERVER)).toMatchObject({
-			error: 'g5_not_configured'
 		});
 		// Server 8 is known to G5API but not enabled here; enabled but in use → unavailable.
 		expect(await launchLobby(db, g5.factory, id, ADMIN, 8)).toMatchObject({
@@ -318,7 +327,7 @@ describe('launch', () => {
 describe('servers', () => {
 	it('launch screen: available in G5API and enabled here', async () => {
 		const g5 = fakeG5();
-		const api = g5.factory(async () => {})!;
+		const api = g5.factory(async () => {});
 		expect(await launchServers(db, api)).toEqual([
 			{ id: SERVER, name: 'Homelab #1', address: '10.0.0.5:27015' }
 		]);
@@ -328,13 +337,28 @@ describe('servers', () => {
 
 	it('admin list: every server, with enabled flags; servers gone from G5API are flagged', async () => {
 		await setServerEnabled(db, { id: 3, name: 'Old box' }, true);
-		const api = fakeG5().factory(async () => {})!;
-		const list = await adminServers(db, api, { id: 1, steam_id: '76561198000000001' });
+		const api = fakeG5().factory(async () => {});
+		const me = {
+			g5Id: 1,
+			steamId: ADMIN,
+			personaName: 'P0',
+			avatarUrl: null,
+			isAdmin: false
+		};
+		const list = await adminServers(db, api, me);
 		expect(list.map((s) => [s.id, s.enabled, s.inUse, s.missing])).toEqual([
 			[SERVER, true, false, false],
 			[8, false, true, false],
 			[3, true, false, true]
 		]);
-		expect(await db.select().from(gameServers)).toHaveLength(2);
+		// Listing records the addresses it sees (for duplicate checks) without offering anything new.
+		const rows = await db.select().from(gameServers);
+		expect(
+			rows
+				.filter((r) => r.enabled)
+				.map((r) => r.g5ServerId)
+				.sort()
+		).toEqual([3, SERVER].sort());
+		expect(rows.find((r) => r.g5ServerId === 8)).toMatchObject({ enabled: false });
 	});
 });

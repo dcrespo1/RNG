@@ -12,13 +12,14 @@ import {
 	moveMap,
 	setMapImage,
 	updateMap,
+	updateMaps,
 	type MapsError
 } from '#lib/server/maps/service.js';
 import { MAX_IMAGE_BYTES } from '#lib/server/maps/rules.js';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals }) => {
-	requireAdmin(locals);
+export const load: PageServerLoad = async ({ locals, url }) => {
+	requireAdmin(locals, url);
 	return { maps: await listMaps(db), importEnabled: MAP_IMAGE_IMPORT };
 };
 
@@ -74,6 +75,34 @@ export const actions: Actions = {
 		if (!parsed.success) return toFail('not_found');
 		const { id: mapId, ...patch } = parsed.data;
 		return done(await updateMap(db, mapId, patch));
+	},
+	/** "Save all": every edited row at once, as JSON in the `changes` field. */
+	updateAll: async ({ locals, request }) => {
+		requireAdmin(locals);
+		const raw = (await request.formData()).get('changes');
+		let json: unknown;
+		try {
+			json = JSON.parse(typeof raw === 'string' ? raw : '');
+		} catch {
+			return toFail('not_found');
+		}
+		const parsed = z
+			.array(
+				z.object({
+					id,
+					displayName: z.string().max(200),
+					active: z.boolean(),
+					wingman: z.boolean()
+				})
+			)
+			.min(1)
+			.max(200)
+			.safeParse(json);
+		if (!parsed.success) return toFail('not_found');
+		const res = await updateMaps(db, parsed.data);
+		return res.ok
+			? { message: `Saved ${parsed.data.length} map${parsed.data.length === 1 ? '' : 's'}.` }
+			: toFail(res.error);
 	},
 	move: async ({ locals, request }) => {
 		requireAdmin(locals);

@@ -4,7 +4,6 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Avatar from '#lib/components/Avatar.svelte';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import PlayerRow from '#lib/components/lobby/PlayerRow.svelte';
 	import MapCard from '#lib/components/MapCard.svelte';
 	import VetoBoard from '#lib/components/lobby/VetoBoard.svelte';
@@ -18,6 +17,7 @@
 		type TeamNo
 	} from '#lib/lobby/types.js';
 	import { isTestPlayer } from '#lib/lobby/test-players.js';
+	import { copyText } from '#lib/clipboard.js';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -43,7 +43,6 @@
 	const serverBadge = {
 		free: ['Free', 'bg-emerald-900 text-emerald-100'],
 		in_use: ['In use', 'bg-neutral-800 text-neutral-300'],
-		missing: ['Not in G5API', 'bg-amber-900 text-amber-100'],
 		unknown: ['Status unknown', 'bg-neutral-800 text-neutral-400']
 	} as const;
 
@@ -124,7 +123,10 @@
 	);
 	async function copyConnect() {
 		if (!connectCommand) return;
-		await navigator.clipboard.writeText(connectCommand);
+		if (!(await copyText(connectCommand))) {
+			window.prompt('Copy the connect command:', connectCommand);
+			return;
+		}
 		copiedConnect = true;
 		setTimeout(() => (copiedConnect = false), 1500);
 	}
@@ -145,10 +147,19 @@
 	});
 	const removed = $derived(wasMember && !me && lobby.state !== 'cancelled');
 
+	/** Team name boxes: typed but unsaved, being saved, or just saved. */
+	let renaming = $state<Record<TeamNo, 'idle' | 'dirty' | 'saving' | 'saved'>>({
+		1: 'idle',
+		2: 'idle'
+	});
+
 	const shareUrl = $derived(`${page.url.origin}/lobby/${lobby.code}`);
 	let copied = $state(false);
 	async function copyLink() {
-		await navigator.clipboard.writeText(shareUrl);
+		if (!(await copyText(shareUrl))) {
+			window.prompt('Copy the invite link:', shareUrl);
+			return;
+		}
 		copied = true;
 		setTimeout(() => (copied = false), 1500);
 	}
@@ -203,7 +214,19 @@
 	>
 		{#if amAdmin && lobby.state !== 'cancelled'}
 			{#key name}
-				<form method="POST" action="?/rename" use:enhance class="flex gap-2">
+				<form
+					method="POST"
+					action="?/rename"
+					use:enhance={() => {
+						renaming[t] = 'saving';
+						return async ({ result, update }) => {
+							await update({ reset: false });
+							renaming[t] = result.type === 'success' ? 'saved' : 'idle';
+							if (result.type === 'success') setTimeout(() => (renaming[t] = 'idle'), 2000);
+						};
+					}}
+					class="flex items-center gap-2"
+				>
 					<input type="hidden" name="team" value={t} />
 					<label class="sr-only" for="team-name-{t}">Name of team {t}</label>
 					<input
@@ -212,9 +235,19 @@
 						value={name}
 						maxlength={TEAM_NAME_MAX}
 						required
-						class="min-w-0 flex-1 rounded-md border-transparent bg-transparent px-1 text-lg font-semibold hover:border-neutral-700 focus:border-neutral-600"
+						title="Team name, as the game server shows it"
+						oninput={() => (renaming[t] = 'dirty')}
+						onchange={(e) => e.currentTarget.form?.requestSubmit()}
+						class="min-w-0 flex-1 rounded-md border-neutral-800 bg-transparent px-2 text-lg font-semibold hover:border-neutral-700 focus:border-neutral-600"
 					/>
-					<button class="text-sm text-neutral-400 hover:text-neutral-100">Rename</button>
+					<button
+						class="rounded-md px-2 py-1 text-sm {renaming[t] === 'dirty'
+							? 'bg-sky-500 font-semibold text-sky-950'
+							: 'text-neutral-400 hover:text-neutral-100'}"
+						data-testid="rename-{t}"
+					>
+						{renaming[t] === 'saving' ? 'Saving…' : renaming[t] === 'saved' ? 'Saved' : 'Save'}
+					</button>
 				</form>
 			{/key}
 		{:else}
@@ -562,11 +595,8 @@
 					</p>
 				{/if}
 				{#if amAdmin}
-					{#if data.launch.connection}
-						<G5Connect connection={data.launch.connection} />
-					{/if}
-					{#if data.launch.connection?.status !== 'connected'}
-						<!-- Nothing to choose until the lobby admin is connected to G5API. -->
+					{#if !data.launch}
+						<!-- Nothing to choose until the page data includes the launch screen. -->
 					{:else if data.launch.error}
 						<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 							Couldn't load servers from G5API: {data.launch.error}
@@ -635,13 +665,13 @@
 		{/if}
 	</section>
 
-	{#if data.servers && !data.launch.connection && lobby.state !== 'launched' && lobby.state !== 'cancelled'}
+	{#if data.servers && !data.launch && lobby.state !== 'launched' && lobby.state !== 'cancelled'}
 		{@const list = data.servers.list}
 		{@const free = list.filter((x) => x.state === 'free').length}
 		<section class="grid gap-3" data-testid="server-status">
 			<div class="flex flex-wrap items-center gap-3">
 				<h2 class="text-lg font-semibold">Game servers</h2>
-				{#if data.servers.connection.status === 'connected' && list.length}
+				{#if list.length && list.every((x) => x.state !== 'unknown')}
 					<span
 						class="rounded px-2 py-0.5 text-xs {free
 							? 'bg-emerald-900 text-emerald-100'
@@ -684,12 +714,6 @@
 				<p role="alert" class="text-sm text-red-300">
 					Couldn't ask G5API which are free: {data.servers.error}
 				</p>
-			{/if}
-			{#if list.length && data.servers.connection.status !== 'connected'}
-				<G5Connect
-					connection={data.servers.connection}
-					reason="Connect to G5API to see which servers are free (the lobby admin needs it to launch)."
-				/>
 			{/if}
 		</section>
 	{/if}

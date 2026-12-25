@@ -6,7 +6,7 @@ Everything needed to run RNG for real, in one compose project (`rng-stack`):
 | ---------- | ---------------------------------------------------------------- | ---------------------- |
 | `rng`      | This app, built from the repo                                    | via the proxy, at `/`  |
 | `postgres` | RNG's database                                                   | no                     |
-| `g5api`    | [G5API](https://github.com/phlexplexico/G5API) 2.3.1.1 (ghcr)    | via the proxy, `/api`  |
+| `g5api`    | [Our G5API fork](https://github.com/aflyingcougar/G5API), built  | via the proxy, `/api`  |
 | `mariadb`  | G5API's database                                                 | no                     |
 | `redis`    | G5API's sessions                                                 | no                     |
 | `proxy`    | nginx on port 8080 (local), or `swag` with TLS for a real domain | yes                    |
@@ -15,10 +15,11 @@ G5V (G5API's usual web front end) is not part of the stack and is never used: RN
 
 ## How it fits together
 
-- **One hostname.** RNG is served at `/` and G5API at `/api` on the same host. Members connect
-  RNG to G5API by signing into G5API with Steam ("Connect to G5API"); G5API's session cookie is
-  then sent to RNG too, and RNG forwards it on its own calls to G5API. That only works when both
-  share a hostname. RNG holds no G5API API key.
+- **One sign-in.** RNG has no accounts of its own: signing into RNG is signing into G5API with
+  Steam. G5API decides who gets in ([Who can sign in](#who-can-sign-in)).
+- **One hostname.** RNG is served at `/` and G5API at `/api` on the same host. G5API's session
+  cookie is then sent to RNG too, and RNG forwards it on its own calls to G5API. That only works
+  when both share a hostname. RNG holds no G5API API key.
 - **RNG's server talks to G5API directly** at `http://g5api:3301` inside the compose network.
 - **Outside the stack, `/api` is locked down** to what browsers and game servers need. Anything
   else under `/api` is a 404.
@@ -34,10 +35,12 @@ So `PUBLIC_URL` has to be reachable by three things: the players' browsers, the 
 
 ## 1. Prerequisites
 
-- Docker with Compose v2.
+- Docker with Compose v2. The first start builds RNG and G5API from source, so it needs access
+  to GitHub and the npm registry.
 - A **Steam Web API key**: https://steamcommunity.com/dev/apikey (any domain name will do in
-  the form). RNG uses it for names and avatars, G5API for its Steam sign-in.
-- The **SteamID64s** of RNG's site admins (17 digits, `7656119…`; https://steamid.io finds them).
+  the form). G5API uses it for its Steam sign-in.
+- The **SteamID64s** of your members and RNG's site admins (17 digits, `7656119…`;
+  https://steamid.io finds them).
 - One or more **CS2 servers with MatchZy** (section 6), or set those up later.
 
 ## 2. Choose `PUBLIC_URL`
@@ -58,7 +61,7 @@ So `PUBLIC_URL` has to be reachable by three things: the players' browsers, the 
   `netsh interface portproxy add v4tov4 listenport=8080 connectport=8080 connectaddress=<WSL IP>`.
   Also allow port 8080 through Windows Firewall.
 - `PUBLIC_URL` can't be changed casually later. Every sign-in and launch URL is built from it,
-  and members have to connect to G5API again afterwards.
+  and members have to sign in again afterwards.
 
 ## 3. Configure
 
@@ -69,22 +72,22 @@ chmod 600 stack/.env
 
 Fill in `stack/.env`. It is git-ignored. Generate each secret with `openssl rand -hex 16`.
 
-| Variable                | What to put                                                                                                                                                                                                                |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_URL`            | From section 2. No trailing slash.                                                                                                                                                                                         |
-| `STEAM_API_KEY`         | Your Steam Web API key.                                                                                                                                                                                                    |
-| `ADMIN_STEAM_IDS`       | RNG site admins, comma-separated. They are **only seeded when RNG's allow-list is empty** (first boot). After that, manage people at `/admin/allowlist`.                                                                   |
-| `G5API_SUPERADMINS`     | Recommended: the same IDs as `ADMIN_STEAM_IDS`. A G5API super admin can edit, check and delete every server, not just their own. G5API re-applies this list at every Steam sign-in.                                        |
-| `G5API_ADMINS`          | Usually empty. G5API admins can see all servers but not use private ones.                                                                                                                                                  |
-| `POSTGRES_PASSWORD`     | Secret. Only applied when the database is first created.                                                                                                                                                                   |
-| `MARIADB_PASSWORD`      | Secret. Only applied when the database is first created.                                                                                                                                                                   |
-| `MARIADB_ROOT_PASSWORD` | Secret. Only applied when the database is first created.                                                                                                                                                                   |
-| `REDIS_PASSWORD`        | Secret.                                                                                                                                                                                                                    |
-| `G5API_DBKEY`           | **Exactly 32 characters** (`openssl rand -hex 16` gives that). G5API encrypts RCON passwords and API keys with it. **Never change it after servers are registered**: G5API couldn't decrypt their RCON passwords any more. |
-| `G5API_SESSION_SECRET`  | Secret. Signs G5API's session cookies; changing it signs everyone out of G5API.                                                                                                                                            |
-| `MAP_IMAGE_IMPORT`      | `on` downloads map screenshots from GitHub at boot; `off` skips it.                                                                                                                                                        |
-| `TEST_PLAYERS`          | `on` shows "Fill empty slots with test players" to lobby admins, who then pick and vote for them in the draft and veto, so one person can try a whole lobby. Leave `off` for real games.                                   |
-| `SWAG_*`, `TZ`          | Only for SWAG (section 8).                                                                                                                                                                                                 |
+| Variable                  | What to put                                                                                                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`              | From section 2. No trailing slash.                                                                                                                                                                                         |
+| `STEAM_API_KEY`           | Your Steam Web API key.                                                                                                                                                                                                    |
+| `G5API_ALLOWED_STEAM_IDS` | Members, comma-separated SteamID64s with no spaces. The line has to be there; left empty, only admins can sign in. See [Who can sign in](#who-can-sign-in).                                                                |
+| `G5API_SUPERADMINS`       | RNG's site admins, comma-separated with no spaces. **Required.** They are G5API super admins: they manage **/admin/maps** and **/admin/servers**, and can edit, check and delete every server.                             |
+| `G5API_ADMINS`            | Usually empty. G5API admins can sign in and see all servers, but aren't RNG site admins.                                                                                                                                   |
+| `POSTGRES_PASSWORD`       | Secret. Only applied when the database is first created.                                                                                                                                                                   |
+| `MARIADB_PASSWORD`        | Secret. Only applied when the database is first created.                                                                                                                                                                   |
+| `MARIADB_ROOT_PASSWORD`   | Secret. Only applied when the database is first created.                                                                                                                                                                   |
+| `REDIS_PASSWORD`          | Secret.                                                                                                                                                                                                                    |
+| `G5API_DBKEY`             | **Exactly 32 characters** (`openssl rand -hex 16` gives that). G5API encrypts RCON passwords and API keys with it. **Never change it after servers are registered**: G5API couldn't decrypt their RCON passwords any more. |
+| `G5API_SESSION_SECRET`    | Secret. Signs G5API's session cookies; changing it signs everyone out.                                                                                                                                                     |
+| `MAP_IMAGE_IMPORT`        | `on` downloads map screenshots from GitHub at boot; `off` skips it.                                                                                                                                                        |
+| `TEST_PLAYERS`            | `on` shows "Fill empty slots with test players" to lobby admins, who then pick and vote for them in the draft and veto, so one person can try a whole lobby. Leave `off` for real games.                                   |
+| `SWAG_*`, `TZ`            | Only for SWAG (section 8).                                                                                                                                                                                                 |
 
 Back up `stack/.env` somewhere safe. The database passwords and `G5API_DBKEY` can't be
 recovered from the running stack.
@@ -111,10 +114,30 @@ curl -s -o /dev/null -w '%{http_code}\n' "$URL/api/servers"     # 404 (locked do
 
 ## 5. First sign-in
 
-1. Open `PUBLIC_URL` and **Sign in through Steam** with an `ADMIN_STEAM_IDS` account.
-2. Add your friends' SteamID64s at **/admin/allowlist**. Only listed accounts can sign into RNG.
+1. Open `PUBLIC_URL` and **Sign in through Steam** with a `G5API_SUPERADMINS` account.
+2. Check that your friends are in `G5API_ALLOWED_STEAM_IDS` ([Who can sign in](#who-can-sign-in)).
 3. Check the map pool at **/admin/maps**. It is seeded with the Active Duty maps, plus a guessed
    Wingman list.
+
+A sign-in lasts 24 hours.
+
+## Who can sign in
+
+G5API lets in the SteamID64s listed in `G5API_ALLOWED_STEAM_IDS`, `G5API_ADMINS` or
+`G5API_SUPERADMINS` in `stack/.env`. Anyone else lands on RNG's "You're not on the list" page.
+
+To add or remove someone, edit the lists (comma-separated, **no spaces**: after `a, b`, `b` gets
+in but loses the admin role) and recreate G5API:
+
+```sh
+docker compose -f stack/docker-compose.yml up -d g5api
+```
+
+RNG answers 503 for the few seconds G5API takes to start.
+
+- Someone removed from all three lists is signed out on their next request.
+- Admin roles are assigned at sign-in. Someone who moves between lists but stays allowed keeps
+  their old role for up to 24 hours, unless they sign out and in again.
 
 ## 6. Prepare each CS2 server
 
@@ -134,10 +157,9 @@ For each CS2 dedicated server:
 Nothing else needs configuring in MatchZy. Each match config sets its event, demo and backup
 URLs, and the Authorization header for them.
 
-## 7. Connect RNG to G5API and register servers
+## 7. Register servers
 
-1. In RNG go to **Servers** (site admins only) and press **Connect to G5API**. You sign into
-   G5API with the **same Steam account** and come back. The G5API sign-in lasts 24 hours.
+1. In RNG go to **Servers** (site admins only).
 2. **Register a server**. Enter:
    - a name
    - the address (IP or hostname, without the port) and the port
@@ -176,12 +198,50 @@ Production needs a domain whose DNS points at this host (or Cloudflare/DNS valid
    Then follow SWAG getting its certificate with
    `docker compose -f stack/docker-compose.yml logs -f swag`.
 
-4. After changing `PUBLIC_URL`, every member has to **Connect to G5API** again. Servers already
-   registered keep working.
+4. After changing `PUBLIC_URL`, every member has to sign in again. Servers already registered
+   keep working.
 
 `stack/swag/default.conf` is the same routing as `stack/nginx/default.conf` (including the
-`/api` lockdown), plus TLS and an HTTP → HTTPS redirect. With HTTPS, RNG's session cookie is
-`Secure`.
+`/api` lockdown), plus TLS and an HTTP → HTTPS redirect. It also marks G5API's session cookie,
+which is RNG's sign-in, `Secure`.
+
+## Upgrading from RNG's own allow-list
+
+For a stack whose members are managed at `/admin/allowlist`. That list moves into `stack/.env`.
+Starting this version runs a migration that **permanently drops RNG's allow-list and session
+tables, notes included**, so export the list first. Do the steps in this order.
+
+1. **Before you `git pull`**, with the old stack running, back up Postgres and print the list:
+
+   ```sh
+   c="docker compose -f stack/docker-compose.yml"
+   $c exec -T postgres pg_dump -U rng rng > rng-before-upgrade.sql
+
+   # Site admins, for G5API_SUPERADMINS
+   $c exec -T postgres psql -U rng rng -At -c "SELECT string_agg(steam_id, ',' ORDER BY steam_id) FROM allowed_users WHERE is_admin"
+
+   # Everyone else, for G5API_ALLOWED_STEAM_IDS (an empty line means there is nobody else)
+   $c exec -T postgres psql -U rng rng -At -c "SELECT string_agg(steam_id, ',' ORDER BY steam_id) FROM allowed_users WHERE NOT is_admin"
+
+   # Who is who, to keep for reference: SteamID64|site admin|note
+   $c exec -T postgres psql -U rng rng -At -c "SELECT steam_id, is_admin, note FROM allowed_users ORDER BY is_admin DESC, steam_id"
+   ```
+
+   If you have already pulled, Compose refuses these until the two variables exist. Prefix each
+   `docker compose` command with `G5API_ALLOWED_STEAM_IDS= G5API_SUPERADMINS=x`, and don't run
+   `up`.
+
+2. Edit `stack/.env`: set `G5API_SUPERADMINS` and `G5API_ALLOWED_STEAM_IDS` to the first two
+   lines (keeping any super admins already there), and remove `ADMIN_STEAM_IDS`.
+3. Pull and start. The proxy needs a restart to read its changed config (`swag` if you use it):
+
+   ```sh
+   git pull
+   $c up -d --build
+   $c restart proxy
+   ```
+
+4. Everyone signs in again.
 
 ## Day to day
 
@@ -189,15 +249,17 @@ Production needs a domain whose DNS points at this host (or Cloudflare/DNS valid
 c="docker compose -f stack/docker-compose.yml"
 $c ps                         # status
 $c logs -f rng g5api          # logs
-git pull && $c up -d --build  # update RNG
+git pull && $c up -d --build  # update RNG and G5API
+$c restart proxy              # apply a changed proxy config (or: restart swag)
+$c up -d g5api                # apply a change to who can sign in
 $c down                       # stop (data is kept)
 ```
 
 - **Data** is in Docker volumes:
-  - `pgdata`: RNG's allow-list, maps, screenshots and lobby history
+  - `pgdata`: RNG's maps, screenshots, member profiles and lobby history
   - `mariadb`: G5API's teams, matches, servers and stats
   - `g5api-public`: demos and match backups
-  - `redis`: G5API sign-ins
+  - `redis`: sign-ins
 
   Back up the first three, plus `stack/.env`. For example:
 
@@ -206,20 +268,24 @@ $c down                       # stop (data is kept)
   $c exec -T mariadb sh -c 'mariadb-dump -uroot -p"$MYSQL_ROOT_PASSWORD" get5' > g5api.sql
   ```
 
-- **Updating G5API:** the image is pinned to `2.3.1.1`, the version `g5api/openapi.yaml`
-  describes. Bump both together, then run `task g5:gen` and the tests.
+- **Updating G5API:** the stack builds [our fork](https://github.com/aflyingcougar/G5API) at
+  commit `3caf1458615b22b71c5b55cef7358f047d463ccd` (upstream 2.3.1.1 plus the allowlist and
+  auth fixes). To update, change the commit in `stack/docker-compose.yml` and run
+  `$c up -d --build`. `g5api/openapi.yaml` describes 2.3.1.1: if the API changes, update the
+  spec too, then run `task g5:gen` and the tests.
 - **Starting over:** `$c down -v` deletes **all** data, both databases included.
 
 ## Troubleshooting
 
-| Symptom                                                                    | Cause / fix                                                                                                                                        |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Steam shows **Access Denied** (edgesuite.net reference) on sign-in         | `PUBLIC_URL` is bare `http://localhost`, `127.0.0.1` or `https://localhost`. Use a port or a LAN IP (section 2).                                   |
-| "Wrong Steam account" after Connect to G5API                               | The browser is signed into G5API as another Steam account. Use the sign-out link on that page, then connect again with the account you use in RNG. |
-| "G5API sign-in didn't complete" / back on RNG's home page after connecting | The Steam sign-in was cancelled or failed. Try again. If it keeps happening, check `$c logs g5api`.                                                |
-| G5API container restarting, `ECONNREFUSED` to mariadb in its logs          | MariaDB wasn't ready. The healthcheck normally prevents this; check `$c logs mariadb`.                                                             |
-| Server **Check** says Offline                                              | G5API can't reach the server's RCON (TCP game port) from the Docker host, or the RCON password is wrong.                                           |
-| The match is created but the server never loads it                         | The CS2 server can't reach `PUBLIC_URL/api/matches/<id>/config` (localhost `PUBLIC_URL`, firewall, WSL2 networking), or MatchZy isn't installed.   |
-| No live scores or match end in G5API                                       | The server can't reach `PUBLIC_URL/api/v2`.                                                                                                        |
-| Launch screen says no server is free                                       | No server is enabled at **/admin/servers**, or all enabled ones are in use in G5API.                                                               |
-| Everyone is asked to Connect to G5API again                                | G5API sign-ins last 24 hours, and changing `G5API_SESSION_SECRET` or `PUBLIC_URL` also ends them.                                                  |
+| Symptom                                                            | Cause / fix                                                                                                                                      |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Steam shows **Access Denied** (edgesuite.net reference) on sign-in | `PUBLIC_URL` is bare `http://localhost`, `127.0.0.1` or `https://localhost`. Use a port or a LAN IP (section 2).                                 |
+| "G5API sign-in didn't complete" after signing in                   | The Steam sign-in was cancelled or failed. Try again. If it keeps happening, check `$c logs g5api`.                                              |
+| "You're not on the list"                                           | Add the SteamID64 to `G5API_ALLOWED_STEAM_IDS` and run `$c up -d g5api` ([Who can sign in](#who-can-sign-in)).                                   |
+| Everyone gets **503**                                              | RNG can't reach G5API, so nobody can use it. Check `$c ps` and `$c logs g5api mariadb redis`.                                                    |
+| G5API container restarting, `ECONNREFUSED` to mariadb in its logs  | MariaDB wasn't ready. The healthcheck normally prevents this; check `$c logs mariadb`.                                                           |
+| Server **Check** says Offline                                      | G5API can't reach the server's RCON (TCP game port) from the Docker host, or the RCON password is wrong.                                         |
+| The match is created but the server never loads it                 | The CS2 server can't reach `PUBLIC_URL/api/matches/<id>/config` (localhost `PUBLIC_URL`, firewall, WSL2 networking), or MatchZy isn't installed. |
+| No live scores or match end in G5API                               | The server can't reach `PUBLIC_URL/api/v2`.                                                                                                      |
+| Launch screen says no server is free                               | No server is enabled at **/admin/servers**, or all enabled ones are in use in G5API.                                                             |
+| Everyone has to sign in again                                      | Sign-ins last 24 hours, and changing `G5API_SESSION_SECRET` or `PUBLIC_URL` also ends them.                                                      |

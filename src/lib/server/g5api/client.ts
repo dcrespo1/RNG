@@ -6,6 +6,7 @@ import type { components, paths } from './schema';
 type Schemas = components['schemas'];
 export type G5Server = Schemas['Server'];
 export type G5SessionUser = Schemas['SessionUser'];
+export type G5Match = Schemas['Match'];
 export type G5TeamInput = Schemas['TeamInput'];
 export type G5ServerInput = Schemas['ServerInput'];
 /** What RNG sends to register a server: address, port and RCON password are required. */
@@ -21,9 +22,10 @@ export type G5Config = {
 	baseUrl: string;
 	/**
 	 * The acting member's own G5API session: the value of their `G5API` cookie, forwarded from
-	 * their request. Never stored or logged.
+	 * their request. Never stored or logged. null for an anonymous client, which can only use
+	 * G5API's public endpoints (e.g. GET /matches); anything else gets the login redirect.
 	 */
-	session: string;
+	session: string | null;
 };
 
 /** G5API's passport session cookie (securitySchemes.sessionCookie). */
@@ -74,7 +76,10 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 	const timeoutMs = opts.timeoutMs ?? 15_000;
 	const client = createClient<paths>({
 		baseUrl: config.baseUrl.replace(/\/+$/, ''),
-		headers: { cookie: `${G5_SESSION_COOKIE}=${encodeURIComponent(config.session)}` },
+		headers:
+			config.session === null
+				? {}
+				: { cookie: `${G5_SESSION_COOKIE}=${encodeURIComponent(config.session)}` },
 		// Unauthenticated calls get a 302 to /auth/steam: report it, never follow it.
 		redirect: 'manual',
 		fetch: (req: Request) => fetchFn(req, { signal: AbortSignal.timeout(timeoutMs) })
@@ -89,9 +94,17 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 		path: string,
 		run: () => Promise<{ data?: unknown; error?: unknown; response: Response }>,
 		pick: (data: unknown, status: number) => T | undefined,
-		/** Non-2xx statuses that are answers rather than failures; their body goes to pick. */
-		accept: readonly number[] = []
+		{
+			accept = [],
+			secretBody = false
+		}: {
+			/** Non-2xx statuses that are answers rather than failures; their body goes to pick. */
+			accept?: readonly number[];
+			/** The response can hold credentials, so errors and the log quote none of it. */
+			secretBody?: boolean;
+		} = {}
 	): Promise<T> {
+		const detail = (body: unknown) => (secretBody ? '' : `: ${describe(body)}`);
 		const started = performance.now();
 		const log = async (status: number | null, error: string | null) => {
 			await opts.onCall?.({
@@ -106,25 +119,28 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 		try {
 			res = await run();
 		} catch (e) {
-			const message = `G5API unreachable: ${(e as Error).message}`;
+			// A JSON parse error quotes the text it choked on.
+			const reason =
+				secretBody && e instanceof SyntaxError ? 'unreadable response' : (e as Error).message;
+			const message = `G5API unreachable: ${reason}`;
 			await log(null, message);
 			throw new G5ApiError(message, 'network', null);
 		}
 		const status = res.response.status;
 		if (status >= 300 && status < 400) {
-			const message = 'Your G5API sign-in has expired. Connect to G5API again, then retry.';
+			const message = 'Your sign-in has expired. Sign in again, then retry.';
 			await log(status, message);
 			throw new G5ApiError(message, 'auth', status);
 		}
 		const accepted = accept.includes(status);
 		if (!res.response.ok && !accepted) {
-			const message = `G5API ${method} ${path} failed (${status}): ${describe(res.error)}`;
+			const message = `G5API ${method} ${path} failed (${status})${detail(res.error)}`;
 			await log(status, message);
 			throw new G5ApiError(message, 'http', status);
 		}
 		const value = pick(accepted ? res.error : res.data, status);
 		if (value === undefined) {
-			const message = `G5API ${method} ${path} returned an unexpected body: ${describe(res.data)}`;
+			const message = `G5API ${method} ${path} returned an unexpected body${detail(res.data)}`;
 			await log(status, message);
 			throw new G5ApiError(message, 'bad_response', status);
 		}
@@ -152,7 +168,9 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 							  typeof data === 'object' &&
 							  typeof (data as G5SessionUser).steam_id === 'string'
 							? { user: data }
-							: undefined
+							: undefined,
+				// The body holds the user's API key.
+				{ secretBody: true }
 			).then((r) => r.user),
 
 		/** Every server this user can see (public ones and their own; all for G5API admins). */
@@ -206,7 +224,7 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 					state: status === 408 ? 'offline' : status === 412 ? 'outdated' : 'online',
 					message: describe(body)
 				}),
-				[408, 412]
+				{ accept: [408, 412] }
 			),
 
 		createTeam: (team: G5TeamInput) =>
@@ -221,7 +239,30 @@ export function createG5Api(config: G5Config, opts: G5ApiOptions = {}) {
 			),
 
 		createMatch: (match: G5MatchInput) =>
-			call('POST', '/matches', () => client.POST('/matches', { body: [match] }), createdId)
+			call('POST', '/matches', () => client.POST('/matches', { body: [match] }), createdId),
+
+		/** Every match G5API has that isn't cancelled (it answers 404 when there are none). */
+		listMatches: () =>
+			call(
+				'GET',
+				'/matches',
+				() => client.GET('/matches'),
+				(data, status): G5Match[] | undefined =>
+					status === 404 ? [] : (data as { matches?: G5Match[] } | undefined)?.matches,
+				{ accept: [404] }
+			),
+
+		/**
+		 * Cancels a match: G5API ends it on the game server (if it answers) and frees the server.
+		 * The match's owner or a G5API admin.
+		 */
+		cancelMatch: (id: number) =>
+			call(
+				'GET',
+				'/matches/{match_id}/cancel',
+				() => client.GET('/matches/{match_id}/cancel', { params: { path: { match_id: id } } }),
+				() => true as const
+			)
 	};
 }
 

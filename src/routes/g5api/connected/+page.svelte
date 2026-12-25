@@ -7,27 +7,13 @@
 </script>
 
 <svelte:head>
-	<title>Connect to G5API · RNG</title>
+	<title>Sign in · RNG</title>
 </svelte:head>
 
 <main class="mx-auto flex max-w-xl flex-col gap-4 px-6 py-24" data-testid="g5-connect-result">
-	{#if data.status === 'mismatch'}
-		<h1 class="text-3xl font-bold">Wrong Steam account</h1>
-		<p class="text-neutral-400">
-			G5API is signed in as <strong class="text-neutral-100">{data.g5Name}</strong>, not the Steam
-			account you use in RNG. Sign out of G5API, then connect again with the same Steam account.
-		</p>
-		{#if data.logoutUrl}
-			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- G5API, not an RNG page -->
-			<a href={data.logoutUrl} class="text-sm text-neutral-400 underline hover:text-neutral-100">
-				Sign out of G5API
-			</a>
-		{/if}
-	{:else if data.status === 'unreachable'}
+	{#if data.outcome === 'unreachable'}
 		<h1 class="text-3xl font-bold">G5API is unreachable</h1>
-		<p class="text-neutral-400">{data.message}</p>
-	{:else if data.status === 'unconfigured'}
-		<h1 class="text-3xl font-bold">G5API is not configured</h1>
+		<p class="text-neutral-400">Try again in a moment.</p>
 	{:else}
 		<h1 class="text-3xl font-bold">G5API sign-in didn't complete</h1>
 		<p class="text-neutral-400">

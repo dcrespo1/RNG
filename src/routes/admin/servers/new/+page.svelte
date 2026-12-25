@@ -1,10 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import ServerForm from '#lib/components/ServerForm.svelte';
 	import type { PageProps } from './$types';
 
-	let { data, form }: PageProps = $props();
+	let { form }: PageProps = $props();
 
 	const values = $derived(
 		form?.values ?? { name: '', host: '', port: '27015', gotvPort: '', offer: true }
@@ -29,9 +28,5 @@
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">{form.error}</p>
 	{/if}
 
-	<G5Connect connection={data.connection} />
-
-	{#if data.connection.status === 'connected'}
-		<ServerForm {values} mode="register" submitLabel="Register server" />
-	{/if}
+	<ServerForm {values} mode="register" submitLabel="Register server" />
 </main>

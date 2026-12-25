@@ -2,11 +2,12 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { z } from 'zod';
 import { db } from '#lib/server/db/index.js';
 import { requireAdmin } from '#lib/server/auth/index.js';
-import { connectionView, g5api, g5Connection } from '#lib/server/g5api/index.js';
+import { memberG5api } from '#lib/server/g5api/index.js';
 import {
 	deleteServer,
 	editableServer,
 	formValues,
+	ServerConflict,
 	updateForm,
 	updateServer,
 	type EditableServer
@@ -19,20 +20,17 @@ const serverId = (raw: string) => {
 	return id.data;
 };
 
-export const load: PageServerLoad = async ({ locals, cookies, params }) => {
-	const me = requireAdmin(locals);
+export const load: PageServerLoad = async ({ locals, params, url }) => {
+	const me = requireAdmin(locals, url);
 	const id = serverId(params.id);
-	const conn = await g5Connection(cookies, me.steamId);
 	const none = {
 		id,
-		connection: connectionView(conn),
 		server: null as EditableServer | null,
 		error: null as string | null
 	};
-	if (conn.status !== 'connected') return none;
 	let server: Awaited<ReturnType<typeof editableServer>>;
 	try {
-		server = await editableServer(g5api(conn.session)!, conn.g5User, id);
+		server = await editableServer(memberG5api(locals), me, id);
 	} catch (e) {
 		return { ...none, error: (e as Error).message };
 	}
@@ -47,8 +45,8 @@ export const load: PageServerLoad = async ({ locals, cookies, params }) => {
 };
 
 export const actions: Actions = {
-	save: async ({ locals, request, cookies, params }) => {
-		const me = requireAdmin(locals);
+	save: async ({ locals, request, params }) => {
+		requireAdmin(locals);
 		const id = serverId(params.id);
 		const raw = Object.fromEntries(await request.formData());
 		const values = formValues(raw);
@@ -56,23 +54,19 @@ export const actions: Actions = {
 		if (!parsed.success) {
 			return fail(400, { values, error: parsed.error.issues[0]?.message ?? 'Check the form.' });
 		}
-		const conn = await g5Connection(cookies, me.steamId);
-		if (conn.status !== 'connected') return fail(409, { values, error: 'Connect to G5API first.' });
 		try {
-			await updateServer(db, g5api(conn.session)!, id, parsed.data);
+			await updateServer(db, memberG5api(locals), id, parsed.data);
 		} catch (e) {
-			return fail(502, { values, error: (e as Error).message });
+			return fail(e instanceof ServerConflict ? 409 : 502, { values, error: (e as Error).message });
 		}
 		redirect(303, '/admin/servers');
 	},
 
-	delete: async ({ locals, cookies, params }) => {
-		const me = requireAdmin(locals);
+	delete: async ({ locals, params }) => {
+		requireAdmin(locals);
 		const id = serverId(params.id);
-		const conn = await g5Connection(cookies, me.steamId);
-		if (conn.status !== 'connected') return fail(409, { error: 'Connect to G5API first.' });
 		try {
-			await deleteServer(db, g5api(conn.session)!, id);
+			await deleteServer(db, memberG5api(locals), id);
 		} catch (e) {
 			return fail(502, { error: (e as Error).message });
 		}

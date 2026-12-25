@@ -3,8 +3,8 @@
 What's left, collected from the project spec (CLAUDE.md) and the decisions made while building
 M0–M6. Tick items off as they land; move anything new in here instead of leaving it in chat.
 
-Status (2026-12-15): M0–M6 done. M7 in progress: G5API cookie auth, the Connect flow, the full
-stack (`stack/`) and server registration are built; no real CS2 server has been tried yet.
+Status (2026-12-24): M0–M6 done. M7 in progress: sign-in through G5API, the full stack
+(`stack/`) and server registration are built; no real CS2 server has been tried yet.
 
 ## Now
 
@@ -51,7 +51,13 @@ Spec acceptance checks:
       compose network (Caddy and its CA are gone).
 - [~] Make a read-only check with a real forwarded cookie. `GET /isloggedin` and `GET /servers`
   work (Dylan connected through real Steam on /admin/servers, 2026-12-15);
-  `GET /servers/available` is untested until a server exists.
+  `GET /servers/available` is untested until a server exists. Repeat the Steam sign-in on the
+  fork's `deploy` build: the sandbox it was tested in can't reach Steam, so only sessions written
+  straight to Redis were tried (2026-12-24).
+- [x] G5API's session is RNG's only sign-in (2026-12-24): RNG's own Steam sign-in, sessions and
+      allow-list are gone, G5API's allowlist decides who gets in, and its super admins are RNG's
+      site admins. This replaces the "Connect to G5API" flow above.
+- [x] The stack builds the G5API fork at a pinned commit (2026-12-24).
 - [x] Server registration in RNG: `/admin/servers/new` (`POST /servers`, `public_server: 1`, as
       the site admin's forwarded session), edit/delete at `/admin/servers/<id>`, an RCON check
       button, and a "Game servers" status panel on the lobby page (built 2026-12-15).
@@ -86,12 +92,12 @@ players on its own).
   (commented out) needs a domain and a test run.
 - [x] Lock down `/api` in the proxy to the paths browsers and MatchZy need (2026-12-15, nginx and
       SWAG configs; every other `/api` path is a 404, traversal/encoding probes included).
-- [ ] Secrets only from env: `STEAM_API_KEY` and a strong Postgres password
-      (dev uses `pug`/`pug`).
-- [ ] Confirm the session cookie is `Secure` behind the proxy. SvelteKit sets it by default
-      except on plain-http localhost, and the app relies on that.
-- [ ] Postgres backups. The database holds the allow-list, the map pool and screenshots, and
-      lobby history.
+- [ ] Secrets only from env: `STEAM_API_KEY` (G5API's only; RNG doesn't use it) and a strong
+      Postgres password (dev uses `pug`/`pug`).
+- [ ] Confirm G5API's session cookie is `Secure` and `SameSite=Lax` behind the TLS proxy. G5API
+      sets neither, so the proxy adds them (nginx's `SameSite` is checked; SWAG needs a real run).
+- [ ] Postgres backups. The database holds the map pool and screenshots, and lobby history. The
+      allowlist is `G5API_ALLOWED_STEAM_IDS` in `stack/.env`, so back that file up too.
 - [ ] Decide whether the app should reach GitHub at boot for map images (`MAP_IMAGE_IMPORT`) in
       production, or whether images should be imported once and the import turned off.
 - [x] Setup guide: `stack/README.md` (2026-12-15) covers configuration, `PUBLIC_URL`
@@ -100,8 +106,8 @@ players on its own).
 
 ## Decisions to confirm (built with a default)
 
-- [ ] **Wingman map pool:** seeded as a best guess: Inferno, Nuke, Vertigo, Overpass. Check it
-      against the current CS2 Wingman rotation and adjust at `/admin/maps`.
+- [x] **Wingman map pool:** Dylan's list (2026-12-20): Cobblestone, Inferno, Nuke, Overpass,
+      Vertigo, Debris, Eldorado, Poseidon. Seeded, and migration 0008 updates existing databases.
 - [ ] **Team votes are visible to everyone,** including the other team. Hide them from the
       other team?
 - [ ] **5v5 veto needs exactly 7 maps** in the pool (Start veto is disabled otherwise). Keep
@@ -110,11 +116,8 @@ players on its own).
       setting?
 - [ ] **Orphaned G5API teams:** teams created by a launch that was then reset (or by a failed
       launch whose lobby changed) stay in G5API. Leave them, or delete them on reset?
-- [ ] **Public servers are open to any Steam account.** Mostly closed (2026-12-15): the proxy
-      only exposes sign-in, sign-out and MatchZy's endpoints, so a stranger can still create a
-      G5API account by signing in but can't call the API with it.
-  - Idea, dropped for now (2026-12-15): a MariaDB allow-list (BEFORE INSERT/UPDATE triggers on
-    `get5.user`) would stop the G5API account being created at all.
+- [x] **Public servers are open to any Steam account.** Closed (2026-12-24): G5API's allowlist
+      refuses other accounts at sign-in, before it creates a user, and on every protected call.
 - [ ] **Postgres login** is still `pug` (short for pick-up game, not the old app name). Rename
       it?
 
@@ -126,15 +129,40 @@ players on its own).
   - no Wingman or custom team sizes (now 2v2–5v5, plus Wingman);
   - veto timers default off (now 10 s for every step);
   - in random mode, a named member acts for each team (now a team vote);
-  - nine tables (now ten, with `game_servers`; `lobbies.capacity` became `team_size` +
-    `spectator_slots`);
-  - the Taskfile has a `db:seed` task (seeding happens at boot instead: admins from
-    `ADMIN_STEAM_IDS`, maps when the pool is empty). Add the task or drop it from the spec.
+  - `lobbies.capacity` (now `team_size` + `spectator_slots`), and the table list has no entries for
+    `game_servers` and `veto_votes`;
+  - the Taskfile has a `db:seed` task (maps are seeded at boot instead, when the pool is empty).
+    Add the task or drop it from the spec.
+- [ ] `node build` doesn't exit on SIGTERM, so stopping the container takes Docker's full grace
+      period and ends in a kill (exit 137). It did this before the G5API sign-in change too.
+- [ ] The live-update stream (`/lobby/<code>/events`) checks the session only when it opens:
+      someone removed from the allowlist keeps receiving updates until they reload or navigate.
+- [ ] The live-update stream and `/map-images` answer 401 instead of 503 while G5API is
+      unreachable.
 - [ ] Remove the `openapi-typescript` → TypeScript 6 override in `package.json` once
       openapi-typescript officially supports TS 6.
 - [ ] Remove the old Docker volume `pugmonkey_pgdata` once the renamed `rng_pgdata` has proven
       fine (`docker volume rm pugmonkey_pgdata`).
 - [x] Rename the repo folder `~/repos/PUGmonkey` to `~/repos/RNG`.
+
+## G5API fork (fix there, not in RNG)
+
+Found while moving to the `deploy` branch (2026-12-24).
+
+- [ ] The allowlist has no API: every change means editing the env and recreating the container.
+- [ ] `/isloggedin` answers `false` without a reason, so someone removed while signed in just looks
+      signed out until they try to sign in again.
+- [ ] `ADMINS` / `SUPERADMINS` entries aren't trimmed when roles are assigned, but the allowlist
+      trims them: with `a, b`, `b` gets in without the role.
+- [ ] Roles are stored in the session: a dropped super admin who is still allowed keeps the role,
+      and RNG's admin pages, for up to 24 h.
+- [ ] The session cookie has no `Secure` or `SameSite` (RNG's proxies add them).
+- [ ] `DELETE /seasons` with an empty body throws outside its `try`: the request never gets an
+      answer (reproduced; the process survives).
+- [ ] `DELETE /playerstats` and `/playerstatsextra` join `map_stats` without a condition, so they
+      answer 404 whenever that table is empty.
+- [ ] A failed Steam profile lookup or an invalid sign-in response ends on a raw JSON error instead
+      of returning to RNG.
 
 ## Later (not v1, from the spec)
 

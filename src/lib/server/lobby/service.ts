@@ -389,9 +389,18 @@ export const launchClaimed = (lobby: Pick<Lobby, 'launchStartedAt'>, now = new D
 
 const teamsFormed = (members: MemberRow[]) => members.some((m) => m.team !== null);
 
-async function setTeamNames(tx: Tx, lobbyId: string, names: Record<TeamNo, string>) {
+/** Names new teams: the lobby admin's chosen names, else the given defaults. */
+async function setTeamNames(
+	tx: Tx,
+	lobby: Pick<Lobby, 'id' | 'team1Name' | 'team2Name'>,
+	defaults: Record<TeamNo, string>
+) {
+	const chosen = { 1: lobby.team1Name, 2: lobby.team2Name };
 	for (const team of [1, 2] as const) {
-		await tx.insert(lobbyTeams).values({ lobbyId, team, name: names[team] }).onConflictDoNothing();
+		await tx
+			.insert(lobbyTeams)
+			.values({ lobbyId: lobby.id, team, name: chosen[team] ?? defaults[team] })
+			.onConflictDoNothing();
 	}
 }
 
@@ -692,7 +701,7 @@ export function shuffleTeams(
 				.set({ team })
 				.where(and(eq(lobbyMembers.lobbyId, lobbyId), inArray(lobbyMembers.steamId, split[team])));
 		}
-		await setTeamNames(tx, lobbyId, { 1: 'Team A', 2: 'Team B' });
+		await setTeamNames(tx, lobby, { 1: 'Team A', 2: 'Team B' });
 		return { ok: true };
 	});
 }
@@ -767,7 +776,7 @@ export function startDraft(
 				)
 			);
 		const nameOf = (id: string) => names.find((n) => n.steamId === id)?.name ?? id;
-		await setTeamNames(tx, lobbyId, {
+		await setTeamNames(tx, lobby, {
 			1: teamName(nameOf(captains[0].steamId)),
 			2: teamName(nameOf(captains[1].steamId))
 		});
@@ -834,12 +843,12 @@ export function renameTeam(
 		if (!activeStates.includes(lobby.state)) return err('not_open');
 		const clean = name.trim();
 		if (!clean || clean.length > TEAM_NAME_MAX) return err('bad_name');
-		const updated = await tx
+		// Kept on the lobby too, so the name survives teams being cleared and formed again.
+		await tx
 			.update(lobbyTeams)
-			.set({ name: clean })
-			.where(and(eq(lobbyTeams.lobbyId, lobbyId), eq(lobbyTeams.team, team)))
-			.returning({ team: lobbyTeams.team });
-		return updated.length ? { ok: true } : err('teams_not_formed');
+			.set({ name: clean, updatedAt: new Date() })
+			.where(and(eq(lobbyTeams.lobbyId, lobbyId), eq(lobbyTeams.team, team)));
+		return { ok: true, patch: team === 1 ? { team1Name: clean } : { team2Name: clean } };
 	});
 }
 

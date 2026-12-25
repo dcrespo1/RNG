@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import ServerForm from '#lib/components/ServerForm.svelte';
 	import type { PageProps } from './$types';
 
@@ -40,8 +39,6 @@
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">{form.error}</p>
 	{/if}
 
-	<G5Connect connection={data.connection} />
-
 	{#if data.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 			Couldn't load the server from G5API: {data.error}
@@ -58,7 +55,8 @@
 		<section class="grid max-w-xl gap-2 rounded-lg border border-red-900/60 p-4">
 			<h2 class="font-semibold">Delete</h2>
 			<p class="text-sm text-neutral-400">
-				Removes the server from G5API and from RNG. G5API refuses while a match is using it.
+				Removes the server from G5API and from RNG. G5API refuses while a match is using it: if the
+				match is over but the server still shows as in use, press Free on the server list first.
 			</p>
 			<form
 				method="POST"

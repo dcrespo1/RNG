@@ -57,6 +57,48 @@
       "when": 1797209087977,
       "tag": "0007_launch",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797801339746,
+      "tag": "0008_map_pool_2026_12",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797804409448,
+      "tag": "0009_server_hidden",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797806099814,
+      "tag": "0010_lobby_team_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797806186784,
+      "tag": "0011_server_address",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797814225939,
+      "tag": "0012_drop_server_hidden",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798167562232,
+      "tag": "0013_drop_auth_tables",
+      "breakpoints": true
     }
   ]
 }

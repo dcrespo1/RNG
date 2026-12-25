@@ -114,11 +114,29 @@ test('site admin manages the pool: deactivate, reorder and upload a screenshot',
 	await expect(lobbyAdmin.getByRole('button', { name: 'Choose Dust II' })).toHaveCount(0);
 	await expect(lobbyAdmin.getByTestId('map-card-de_mirage').locator('img')).toBeVisible();
 
-	// Restore the pool for other tests.
+	// Restore the pool for other tests, several rows at once with "Save all".
 	await lobbyAdmin.goto('/admin/maps');
+	await expect(lobbyAdmin.getByTestId('save-all-bar')).toHaveCount(0);
 	await lobbyAdmin.getByLabel('Dust II in 5v5 pool').check();
-	await lobbyAdmin.getByRole('button', { name: 'Save Dust II' }).click();
+	await lobbyAdmin.getByLabel('Train in 5v5 pool').check();
+	const bar = lobbyAdmin.getByTestId('save-all-bar');
+	await expect(bar).toContainText('2 unsaved changes');
+	await expect(bar).toContainText('5v5 pool: 8 maps (the standard veto needs 7)');
+	await lobbyAdmin.getByLabel('Train in 5v5 pool').uncheck();
+	await expect(bar).toContainText('1 unsaved change ·');
+	await lobbyAdmin.getByLabel('Train in Wingman pool').check();
+	await bar.getByRole('button', { name: 'Save all' }).click();
+	await expect(bar).toHaveCount(0);
+	await lobbyAdmin.reload();
 	await expect(lobbyAdmin.getByLabel('Dust II in 5v5 pool')).toBeChecked();
+	await expect(lobbyAdmin.getByLabel('Train in Wingman pool')).toBeChecked();
+	// Discard drops unsaved edits.
+	await lobbyAdmin.getByLabel('Train in Wingman pool').uncheck();
+	await lobbyAdmin.getByTestId('save-all-bar').getByRole('button', { name: 'Discard' }).click();
+	await expect(lobbyAdmin.getByLabel('Train in Wingman pool')).toBeChecked();
+	await lobbyAdmin.getByLabel('Train in Wingman pool').uncheck();
+	await lobbyAdmin.getByRole('button', { name: 'Save Train' }).click();
+	await expect(lobbyAdmin.getByTestId('save-all-bar')).toHaveCount(0);
 	const row = lobbyAdmin.getByTestId('pool-row-de_mirage');
 	await row.getByRole('button', { name: 'Remove screenshot' }).click();
 	await expect(row.getByTestId('map-fallback')).toBeVisible();
