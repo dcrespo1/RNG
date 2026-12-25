@@ -129,12 +129,10 @@ players on its own).
   - no Wingman or custom team sizes (now 2v2–5v5, plus Wingman);
   - veto timers default off (now 10 s for every step);
   - in random mode, a named member acts for each team (now a team vote);
-  - the table list has `allowed_users` and `sessions` (dropped) and lacks `game_servers` and
-    `veto_votes`; `lobbies.capacity` became `team_size` + `spectator_slots`;
+  - `lobbies.capacity` (now `team_size` + `spectator_slots`), and the table list has no entries for
+    `game_servers` and `veto_votes`;
   - the Taskfile has a `db:seed` task (maps are seeded at boot instead, when the pool is empty).
-    Add the task or drop it from the spec;
-  - RNG has its own Steam sign-in, sessions, allow-list and "Connect to G5API" step (now G5API's
-    session, allowlist and super admins).
+    Add the task or drop it from the spec.
 - [ ] `node build` doesn't exit on SIGTERM, so stopping the container takes Docker's full grace
       period and ends in a kill (exit 137). It did this before the G5API sign-in change too.
 - [ ] The live-update stream (`/lobby/<code>/events`) checks the session only when it opens:
