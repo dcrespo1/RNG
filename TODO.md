@@ -147,9 +147,10 @@ players on its own).
 
 ## Known test failures
 
-- [ ] `e2e/teams.e2e.ts` "random teams" fails about one run in three (13 of 40, 2026-12-25): after
-      renaming a team, the button goes back to "Save" without showing "Saved". Cause unknown;
-      check whether the name is really saved in those runs.
+- [ ] `e2e/teams.e2e.ts` "random teams" fails about one run in three. After any form action,
+      SvelteKit moves focus to the page body once its refresh ends, but live updates show the new
+      controls sooner. The team name box loses focus just after "Lock teams" and saves early, so
+      the test misses "Saved". A lobby admin typing at that moment would save a half-typed name.
 
 ## G5API fork (fix there, not in RNG)
 
