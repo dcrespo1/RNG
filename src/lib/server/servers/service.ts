@@ -8,7 +8,8 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '#lib/server/db/client.js';
 import { gameServers } from '#lib/server/db/schema.js';
-import type { G5Api, G5Match, G5Server, G5SessionUser } from '#lib/server/g5api/client.js';
+import type { SessionUser } from '#lib/server/auth/session.js';
+import type { G5Api, G5Match, G5Server } from '#lib/server/g5api/client.js';
 
 const flag = (v: unknown) => v === 1 || v === true;
 
@@ -188,9 +189,12 @@ export async function visibleServers(api: G5Api): Promise<G5Server[]> {
 	];
 }
 
-/** May this G5API user edit, delete and ping the server? Its owner or a G5API super admin. */
-export function canManage(server: Pick<G5Server, 'user_id'>, me: G5SessionUser): boolean {
-	return flag(me.super_admin) || (me.id !== undefined && server.user_id === me.id);
+/** May this member edit, delete and ping the server? Its owner or a G5API super admin. */
+export function canManage(
+	server: Pick<G5Server, 'user_id'>,
+	me: Pick<SessionUser, 'isAdmin' | 'g5Id'>
+): boolean {
+	return me.isAdmin || server.user_id === me.g5Id;
 }
 
 /**
@@ -242,7 +246,7 @@ export type EditableServer = {
 
 export async function editableServer(
 	api: G5Api,
-	me: G5SessionUser,
+	me: SessionUser,
 	id: number
 ): Promise<EditableServer | 'not_found' | 'forbidden'> {
 	const server = (await visibleServers(api)).find((s) => s.id === id);
@@ -301,7 +305,7 @@ export async function forgetServer(db: Db, id: number) {
 export async function removeServer(
 	db: Db,
 	api: G5Api,
-	me: G5SessionUser,
+	me: SessionUser,
 	id: number
 ): Promise<'deleted' | 'forgotten'> {
 	const server = (await visibleServers(api)).find((s) => s.id === id);
@@ -380,7 +384,7 @@ export type AdminServer = {
 };
 
 /** For /admin/servers: every server the site admin's G5API account sees, plus whether lobbies may use it. */
-export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promise<AdminServer[]> {
+export async function adminServers(db: Db, api: G5Api, me: SessionUser): Promise<AdminServer[]> {
 	const [all, known] = await Promise.all([visibleServers(api), db.select().from(gameServers)]);
 	const byId = new Map(known.map((k) => [k.g5ServerId, k]));
 	// Remember addresses this account can see, so duplicates are caught for everyone.
@@ -439,7 +443,7 @@ export async function adminServers(db: Db, api: G5Api, me: G5SessionUser): Promi
 export type LobbyServer = {
 	id: number;
 	name: string;
-	/** unknown: G5API isn't configured or couldn't be asked. */
+	/** unknown: G5API couldn't be asked. */
 	state: 'free' | 'in_use' | 'unknown';
 };
 
@@ -454,7 +458,7 @@ export async function busyServerIds(api: G5Api): Promise<Set<number>> {
 
 /**
  * The servers site admins offer to lobbies, and which of them are free right now. Asked with an
- * anonymous client (G5API's public match list), so members needn't connect to G5API: a server is
+ * anonymous client (G5API's public match list): a server is
  * in use while a match on it is open, which is what G5API's own in_use flag tracks (G5API sets it
  * when a match is loaded and clears it when the match ends or is cancelled).
  */

@@ -31,43 +31,31 @@ import {
 import { steamId64 } from '#lib/server/steam-id.js';
 import { SPECTATOR_SLOTS, TEAM_NAME_MAX, TEAM_SIZE } from '#lib/lobby/types.js';
 import { listMaps } from '#lib/server/maps/service.js';
-import {
-	connectionView,
-	g5api,
-	g5apiPublic,
-	g5Connection,
-	type G5Api,
-	type G5Connection,
-	type G5ConnectionView
-} from '#lib/server/g5api/index.js';
+import { g5apiPublic, memberG5api } from '#lib/server/g5api/index.js';
 import { lobbyServers } from '#lib/server/servers/service.js';
 import { launchLobby, launchServers, type LaunchServer } from '#lib/server/lobby/launch.js';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals, params, url, cookies }) => {
+export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const me = requireUser(locals, url);
 	const lobby = await lobbyFromParam(params.code);
 	// Canonical URL: /lobby/ABC234 even if someone typed abc-234.
 	if (params.code !== lobby.code) redirect(308, `/lobby/${lobby.code}`);
 	const live = lobby.state !== 'launched' && lobby.state !== 'cancelled';
-	// Only the lobby admin's launch screen acts as a G5API account (their own); the server panel
-	// asks G5API anonymously, so other members never need to connect.
 	const launching = lobby.state === 'ready' && lobby.adminSteamId === me.steamId;
-	const conn = launching ? await g5Connection(cookies, me.steamId) : null;
-	const api = conn?.status === 'connected' ? g5api(conn.session) : null;
 	return {
 		lobby,
 		me: me.steamId,
 		testPlayers: TEST_PLAYERS,
 		mapPool: await listMaps(db),
 		servers: live ? await serverPanel() : null,
-		launch: await launchInfo(lobby, me.steamId, conn, api)
+		launch: launching ? await launchInfo(locals) : null
 	};
 };
 
 /**
  * Which game servers this lobby could launch on: the ones site admins enabled, and whether each
- * is free right now (from G5API's public match list, no G5API sign-in needed).
+ * is free right now (from G5API's public match list).
  */
 async function serverPanel() {
 	try {
@@ -78,27 +66,17 @@ async function serverPanel() {
 }
 
 /**
- * The lobby admin's launch screen: their G5API connection (launching runs as their own G5API
- * account) and which servers can take the match right now.
+ * The lobby admin's launch screen: which servers can take the match right now, asked as their own
+ * G5API account (the one the launch runs as).
  */
-async function launchInfo(
-	lobby: { state: string; adminSteamId: string },
-	me: string,
-	conn: G5Connection | null,
-	api: G5Api | null
-) {
-	const none = {
-		connection: null as G5ConnectionView | null,
-		servers: [] as LaunchServer[],
-		error: null as string | null
-	};
-	if (lobby.state !== 'ready' || lobby.adminSteamId !== me || !conn) return none;
-	const connection = connectionView(conn);
-	if (!api) return { ...none, connection };
+async function launchInfo(locals: App.Locals) {
 	try {
-		return { ...none, connection, servers: await launchServers(db, api) };
+		return {
+			servers: await launchServers(db, memberG5api(locals)),
+			error: null as string | null
+		};
 	} catch (e) {
-		return { ...none, connection, error: (e as Error).message };
+		return { servers: [] as LaunchServer[], error: (e as Error).message };
 	}
 }
 
@@ -242,7 +220,7 @@ export const actions: Actions = {
 		const { step, ...choice } = parsed.data;
 		return done(await vetoChoose(db, lobbyId, me, step, choice));
 	},
-	launch: async ({ locals, params, request, url, cookies }) => {
+	launch: async ({ locals, params, request, url }) => {
 		const { me, lobbyId } = await context(locals, url, params.code);
 		const serverId = z.coerce
 			.number()
@@ -251,12 +229,9 @@ export const actions: Actions = {
 			.safeParse((await request.formData()).get('serverId'));
 		if (!serverId.success) return lobbyFail('server_unavailable');
 		// Launching acts as the lobby admin's own G5API account (their forwarded session).
-		const conn = await g5Connection(cookies, me);
-		if (conn.status === 'unconfigured') return lobbyFail('g5_not_configured');
-		if (conn.status !== 'connected') return lobbyFail('g5_not_connected');
 		const res = await launchLobby(
 			db,
-			(onCall) => g5api(conn.session, { onCall }),
+			(onCall) => memberG5api(locals, { onCall }),
 			lobbyId,
 			me,
 			serverId.data

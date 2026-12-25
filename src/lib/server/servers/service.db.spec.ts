@@ -3,7 +3,8 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../db/client';
 import { gameServers } from '../db/schema';
 import { TEST_DATABASE_URL, truncateAll } from '../../../../tests/support/test-db';
-import { createG5Api, type G5SessionUser } from '../g5api/client';
+import type { SessionUser } from '../auth/session';
+import { createG5Api } from '../g5api/client';
 import {
 	adminServers,
 	canManage,
@@ -24,8 +25,14 @@ const db = createDb(TEST_DATABASE_URL);
 beforeEach(() => truncateAll(db.$client));
 afterAll(() => db.$client.end());
 
-const ME: G5SessionUser = { id: 1, steam_id: '76561198000000001', name: 'Me', super_admin: 0 };
-const SUPER: G5SessionUser = { ...ME, id: 9, super_admin: 1 };
+const ME: SessionUser = {
+	g5Id: 1,
+	steamId: '76561198000000001',
+	personaName: 'Me',
+	avatarUrl: null,
+	isAdmin: false
+};
+const SUPER: SessionUser = { ...ME, g5Id: 9, isAdmin: true };
 
 type Row = Record<string, unknown> & { id: number };
 

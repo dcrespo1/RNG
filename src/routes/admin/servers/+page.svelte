@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -27,14 +26,12 @@
 				G5API (servers registered here always are).
 			</p>
 		</div>
-		{#if data.connection.status === 'connected'}
-			<a
-				href={resolve('/admin/servers/new')}
-				class="rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-sky-950 hover:bg-sky-400"
-			>
-				Register a server
-			</a>
-		{/if}
+		<a
+			href={resolve('/admin/servers/new')}
+			class="rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-sky-950 hover:bg-sky-400"
+		>
+			Register a server
+		</a>
 	</div>
 
 	{#if form?.error}
@@ -72,11 +69,7 @@
 		</p>
 	{/if}
 
-	<G5Connect connection={data.connection} />
-
-	{#if data.connection.status !== 'connected'}
-		<!-- Nothing to list until the site admin is connected to G5API. -->
-	{:else if data.error}
+	{#if data.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 			Couldn't load servers from G5API: {data.error}
 		</p>

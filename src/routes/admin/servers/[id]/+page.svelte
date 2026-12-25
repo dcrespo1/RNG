@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import ServerForm from '#lib/components/ServerForm.svelte';
 	import type { PageProps } from './$types';
 
@@ -39,8 +38,6 @@
 	{#if form?.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">{form.error}</p>
 	{/if}
-
-	<G5Connect connection={data.connection} />
 
 	{#if data.error}
 		<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">

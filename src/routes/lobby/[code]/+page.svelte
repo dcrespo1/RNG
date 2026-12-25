@@ -4,7 +4,6 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Avatar from '#lib/components/Avatar.svelte';
-	import G5Connect from '#lib/components/G5Connect.svelte';
 	import PlayerRow from '#lib/components/lobby/PlayerRow.svelte';
 	import MapCard from '#lib/components/MapCard.svelte';
 	import VetoBoard from '#lib/components/lobby/VetoBoard.svelte';
@@ -596,11 +595,8 @@
 					</p>
 				{/if}
 				{#if amAdmin}
-					{#if data.launch.connection}
-						<G5Connect connection={data.launch.connection} />
-					{/if}
-					{#if data.launch.connection?.status !== 'connected'}
-						<!-- Nothing to choose until the lobby admin is connected to G5API. -->
+					{#if !data.launch}
+						<!-- Nothing to choose until the page data includes the launch screen. -->
 					{:else if data.launch.error}
 						<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
 							Couldn't load servers from G5API: {data.launch.error}
@@ -669,7 +665,7 @@
 		{/if}
 	</section>
 
-	{#if data.servers && !data.launch.connection && lobby.state !== 'launched' && lobby.state !== 'cancelled'}
+	{#if data.servers && !data.launch && lobby.state !== 'launched' && lobby.state !== 'cancelled'}
 		{@const list = data.servers.list}
 		{@const free = list.filter((x) => x.state === 'free').length}
 		<section class="grid gap-3" data-testid="server-status">

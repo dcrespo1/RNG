@@ -13,7 +13,7 @@ export type LaunchResult =
 	{ ok: true; matchId: number } | { ok: false; error: LobbyError; message: string };
 
 /** Builds a G5API client whose calls are written to g5api_calls for this lobby. */
-export type ApiFactory = (onCall: (call: G5Call) => Promise<void>) => G5Api | null;
+export type ApiFactory = (onCall: (call: G5Call) => Promise<void>) => G5Api;
 
 const failed = (error: LobbyError, message = lobbyErrorMessages[error]) =>
 	({ ok: false, error, message }) as const;
@@ -36,7 +36,6 @@ export async function launchLobby(
 			.catch((e: Error) => console.warn(`g5api_calls insert failed: ${e.message}`));
 	};
 	const api = makeApi(onCall);
-	if (!api) return failed('g5_not_configured');
 
 	// 1. Claim the launch (everyone sees "Launching…"). The claim time doubles as a fencing token.
 	let resumeMatch = null as number | null;

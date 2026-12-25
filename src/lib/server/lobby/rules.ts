@@ -45,8 +45,6 @@ export type LobbyError =
 	| 'not_veto_captain'
 	| 'map_unavailable'
 	| 'bad_choice'
-	| 'g5_not_configured'
-	| 'g5_not_connected'
 	| 'server_not_enabled'
 	| 'server_unavailable'
 	| 'launching'
@@ -99,8 +97,6 @@ export const lobbyErrorMessages: Record<LobbyError, string> = {
 	not_veto_captain: "Only your team's captain acts in the veto.",
 	map_unavailable: 'That map is already banned or picked.',
 	bad_choice: "That choice doesn't fit this step.",
-	g5_not_configured: 'G5API is not configured on this server (G5API_URL).',
-	g5_not_connected: 'Connect to G5API first: launching runs as your own G5API account.',
 	server_not_enabled:
 		'That server is not enabled for lobbies. A site admin can enable it under Servers.',
 	server_unavailable: 'That server is in use or no longer available in G5API. Pick another one.',
