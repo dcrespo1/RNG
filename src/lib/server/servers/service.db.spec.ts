@@ -183,9 +183,17 @@ describe('forms', () => {
 		['port out of range', { port: '70000' }],
 		['empty name', { name: '  ' }],
 		['empty rcon', { rcon: '' }],
-		['rcon with a space', { rcon: 'two words' }]
+		['rcon with a space', { rcon: 'two words' }],
+		['name longer than G5API stores', { name: 'n'.repeat(33) }],
+		['host longer than G5API stores', { host: 'h'.repeat(33) }],
+		['rcon longer than G5API stores', { rcon: 'r'.repeat(49) }]
 	])('rejects %s', (_, patch) => {
 		expect(registerForm.safeParse({ ...valid, ...patch }).success).toBe(false);
+	});
+
+	it('accepts the longest values G5API stores', () => {
+		const longest = { name: 'n'.repeat(32), host: 'h'.repeat(32), rcon: 'r'.repeat(48) };
+		expect(registerForm.parse({ ...valid, ...longest })).toMatchObject(longest);
 	});
 
 	it('editing: an empty RCON password means "keep the current one"', () => {

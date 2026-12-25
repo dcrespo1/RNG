@@ -131,12 +131,21 @@ const HOST_RE =
 /** RCON passwords: printable, no whitespace (server.cfg and RCON clients choke on it). */
 const RCON_RE = /^[\x21-\x7e]+$/;
 
+/** The longest values G5API's game_server table holds (it stores the RCON password encrypted). */
+const MAX_NAME = 32;
+const MAX_HOST = 32;
+const MAX_RCON = 48;
+
 const fields = {
-	name: z.string().trim().min(1, 'Give the server a name.').max(64),
+	name: z
+		.string()
+		.trim()
+		.min(1, 'Give the server a name.')
+		.max(MAX_NAME, `Use at most ${MAX_NAME} characters.`),
 	host: z
 		.string()
 		.trim()
-		.max(253)
+		.max(MAX_HOST, `Use at most ${MAX_HOST} characters.`)
 		.regex(HOST_RE, 'Enter an IP address or a hostname, without a port.'),
 	port,
 	gotvPort: z.preprocess((v) => (v === '' || v == null ? undefined : v), port.optional())
@@ -145,7 +154,7 @@ const fields = {
 const rcon = z
 	.string()
 	.min(1, 'Enter the RCON password.')
-	.max(128)
+	.max(MAX_RCON, `Use at most ${MAX_RCON} characters.`)
 	.regex(RCON_RE, 'RCON passwords are printable characters without spaces.');
 
 export const registerForm = z.object({
