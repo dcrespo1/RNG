@@ -20,7 +20,7 @@ RUN --mount=type=bind,source=package.json,target=package.json \
     npm ci --prefer-offline --no-audit --no-fund
 COPY . .
 # Env vars are validated at build time but read at runtime (not inlined): a placeholder is enough.
-RUN DATABASE_URL=postgres://build:build@localhost:5432/build npm run build
+RUN DATABASE_URL=postgres://build:build@localhost:5432/build G5API_URL=http://localhost:4010 npm run build
 
 # ---- runtime ----
 FROM ${NODE_IMAGE}

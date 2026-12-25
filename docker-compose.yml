@@ -22,15 +22,13 @@ services:
     environment:
       DATABASE_URL: postgres://pug:pug@db:5432/rng
       ORIGIN: ${ORIGIN:-http://localhost:3000}
-      STEAM_API_KEY: ${STEAM_API_KEY:-}
-      ADMIN_STEAM_IDS: ${ADMIN_STEAM_IDS:-}
       MAP_IMAGE_IMPORT: ${MAP_IMAGE_IMPORT:-on}
       TEST_PLAYERS: ${TEST_PLAYERS:-off}
-      # G5API (see .env.example). RNG holds no G5API credentials: it forwards the member's own
-      # G5API session cookie. With `--profile mock`: G5API_URL=http://g5api-mock:4010 and
-      # G5API_PUBLIC_URL=http://localhost:4010.
-      G5API_URL: ${G5API_URL:-}
-      G5API_PUBLIC_URL: ${G5API_PUBLIC_URL:-}
+      # G5API is RNG's sign-in; the defaults are the mock (`--profile mock`). The server-side URL
+      # has its own variable because .env's G5API_URL is the address as seen from the host, which
+      # from inside this container points at the container itself.
+      G5API_URL: ${DOCKER_G5API_URL:-http://g5api-mock:4010}
+      G5API_PUBLIC_URL: ${G5API_PUBLIC_URL:-http://localhost:4010}
     ports:
       - '3000:3000'
     depends_on:

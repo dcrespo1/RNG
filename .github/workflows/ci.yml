@@ -30,6 +30,8 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgres://pug:pug@localhost:5432/rng
+      # Required to build; nothing listens here (the tests bring their own mock G5API).
+      G5API_URL: http://localhost:4010
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

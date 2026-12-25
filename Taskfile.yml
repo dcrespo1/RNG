@@ -20,9 +20,9 @@ tasks:
       - npm run dev
 
   up:
-    desc: Build and run the full stack in docker
+    desc: Build and run RNG, Postgres and the mock G5API in docker
     cmds:
-      - docker compose up --build
+      - docker compose --profile mock up --build
 
   check:
     desc: Typecheck (svelte-check)
@@ -67,7 +67,8 @@ tasks:
   mock:
     desc: Run the mock G5API (fake Steam sign-in + Prism, from the spec) on http://localhost:4010
     cmds:
-      - docker compose --profile mock up g5api-mock
+      # ORIGIN is where the mock sends people after sign-in: `task dev`'s server unless set.
+      - ORIGIN="${ORIGIN:-http://localhost:5173}" docker compose --profile mock up g5api-mock
 
   db:migrate:
     desc: Apply migrations

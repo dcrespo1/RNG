@@ -1,7 +1,7 @@
 # The whole RNG stack: RNG + Postgres, G5API + MariaDB + Redis, and a reverse proxy that serves
-# RNG at / and G5API at /api on ONE hostname. The shared hostname is required: RNG forwards each
-# member's G5API session cookie, and the browser only sends that cookie to RNG when both live on
-# the same host. G5V is not used.
+# RNG at / and G5API at /api on ONE hostname. The shared hostname is required: G5API's session
+# cookie is RNG's sign-in, and the browser only sends that cookie to RNG when both live on the
+# same host. G5V is not used.
 #
 # Full setup guide: stack/README.md.
 #
@@ -19,8 +19,6 @@ services:
     environment:
       DATABASE_URL: postgres://rng:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in stack/.env}@postgres:5432/rng
       ORIGIN: ${PUBLIC_URL:?set PUBLIC_URL in stack/.env}
-      STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY in stack/.env}
-      ADMIN_STEAM_IDS: ${ADMIN_STEAM_IDS:-}
       MAP_IMAGE_IMPORT: ${MAP_IMAGE_IMPORT:-on}
       TEST_PLAYERS: ${TEST_PLAYERS:-off}
       # RNG's server talks to G5API directly on the internal network; browsers use /api.
@@ -51,17 +49,18 @@ services:
       retries: 10
 
   g5api:
-    # Pinned to the version g5api/openapi.yaml describes (2.3.1.1). Bump both together.
-    image: ghcr.io/phlexplexico/g5api:2.3.1.1
+    # Our fork (upstream 2.3.1.1 plus a SteamID allowlist and auth fixes), built from a pinned
+    # commit. g5api/openapi.yaml describes 2.3.1.1.
+    build: https://github.com/aflyingcougar/G5API.git#3caf1458615b22b71c5b55cef7358f047d463ccd
     restart: unless-stopped
     environment:
       NODE_ENV: production
       PORT: '3301'
       HOSTNAME: ${PUBLIC_URL}
       APIURL: ${PUBLIC_URL}/api
-      # G5API returns here after its Steam sign-in ("Connect to G5API" in RNG).
+      # G5API returns here after its Steam sign-in, with ?loginError=<code> when it refuses one.
       CLIENTHOME: ${PUBLIC_URL}/g5api/connected
-      STEAMAPIKEY: ${STEAM_API_KEY}
+      STEAMAPIKEY: ${STEAM_API_KEY:?set STEAM_API_KEY in stack/.env}
       # AES key for secrets G5API stores (RCON passwords, API keys): exactly 16 or 32 characters.
       DBKEY: ${G5API_DBKEY:?set G5API_DBKEY in stack/.env}
       SHAREDSECRET: ${G5API_SESSION_SECRET:?set G5API_SESSION_SECRET in stack/.env}
@@ -73,9 +72,13 @@ services:
       USEREDIS: 'true'
       REDISURL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in stack/.env}@redis:6379
       REDISTTL: '86400'
+      # Who can sign in: anyone in one of these three lists (comma-separated SteamID64s, no
+      # spaces). Read when the container starts. The allowlist may be empty (only admins get in)
+      # but has to be set, so it is never left out by accident.
+      ALLOWEDSTEAMIDS: ${G5API_ALLOWED_STEAM_IDS?set G5API_ALLOWED_STEAM_IDS in stack/.env (it may be empty)}
       ADMINS: ${G5API_ADMINS:-}
-      # Defaults to RNG's site admins: managing servers and freeing stuck ones needs it.
-      SUPERADMINS: ${G5API_SUPERADMINS:-${ADMIN_STEAM_IDS:-}}
+      # RNG's site admins (maps and servers).
+      SUPERADMINS: ${G5API_SUPERADMINS:?set G5API_SUPERADMINS in stack/.env}
       # Steam sign-in only. Local logins let anyone register an account claiming any SteamID64.
       LOCALLOGINS: 'false'
       UPLOADDEMOS: 'true'
