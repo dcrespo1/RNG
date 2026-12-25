@@ -1,5 +1,5 @@
-// "Connect to G5API": the member signs into G5API through Steam once (G5API's own login), and
-// G5API sends them back to RNG (its CLIENTHOME points at /g5api/connected).
+// Signing in: G5API runs the Steam sign-in and sends the browser back to RNG (its CLIENTHOME
+// points at /g5api/connected).
 import type { Cookies } from '@sveltejs/kit';
 import { isSecure, safeNext } from '../auth/index';
 
@@ -20,4 +20,17 @@ export function takeNext(cookies: Cookies, url: URL): string {
 	const next = safeNext(cookies.get(G5_NEXT_COOKIE));
 	cookies.delete(G5_NEXT_COOKIE, { path: '/', secure: isSecure(url) });
 	return next;
+}
+
+export type SignInOutcome = 'signed_in' | 'unreachable' | 'not_listed' | 'incomplete';
+
+/** What to make of G5API sending the browser back. `loginError` is G5API's query parameter. */
+export function signInOutcome(
+	signedIn: boolean,
+	g5Unreachable: boolean,
+	loginError: string | null
+): SignInOutcome {
+	if (signedIn) return 'signed_in';
+	if (g5Unreachable) return 'unreachable';
+	return loginError === 'not_allowed' ? 'not_listed' : 'incomplete';
 }

@@ -12,7 +12,8 @@
 	{#if page.status === 403 && page.error?.message === 'not on the list'}
 		<h1 class="text-3xl font-bold">You're not on the list</h1>
 		<p class="text-neutral-400">
-			RNG is invite-only. Ask a site admin to add your SteamID64, then sign in again.
+			RNG is invite-only. Ask a site admin to add your SteamID64 to G5API's allowlist, or sign in
+			with a different Steam account.
 		</p>
 	{:else}
 		<h1 class="text-3xl font-bold">{page.error?.message ?? 'Something went wrong'}</h1>

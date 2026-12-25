@@ -1,15 +1,12 @@
 import type { Handle, ServerInit } from '@sveltejs/kit/hooks';
-import { ADMIN_STEAM_IDS, MAP_IMAGE_IMPORT } from '$app/env/private';
+import { MAP_IMAGE_IMPORT } from '$app/env/private';
 import { db } from '#lib/server/db/index.js';
-import { seedAdminsIfEmpty } from '#lib/server/auth/allowlist.js';
+import { authenticate } from '#lib/server/auth/authenticate.js';
+import { g5api } from '#lib/server/g5api/index.js';
 import { importMapImages, seedMapsIfEmpty } from '#lib/server/maps/service.js';
-import { SESSION_COOKIE, validateSession } from '#lib/server/auth/sessions.js';
 import { sweepVetoTimers } from '#lib/server/lobby/service.js';
-import { clearSessionCookie, setSessionCookie } from '#lib/server/auth/index.js';
 
 export const init: ServerInit = async () => {
-	const seeded = await seedAdminsIfEmpty(db, ADMIN_STEAM_IDS);
-	if (seeded) console.log(`allow-list was empty: seeded ${seeded} admin(s) from ADMIN_STEAM_IDS`);
 	const mapsSeeded = await seedMapsIfEmpty(db);
 	if (mapsSeeded) console.log(`map pool was empty: seeded ${mapsSeeded} maps`);
 	if (MAP_IMAGE_IMPORT) {
@@ -42,17 +39,14 @@ function startVetoTimer() {
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
-	event.locals.user = null;
-	const token = event.cookies.get(SESSION_COOKIE);
-	if (token) {
-		const result = await validateSession(db, token);
-		if (result) {
-			event.locals.user = result.user;
-			if (result.renewedUntil)
-				setSessionCookie(event.cookies, event.url, token, result.renewedUntil);
-		} else {
-			clearSessionCookie(event.cookies, event.url);
-		}
-	}
+	Object.assign(
+		event.locals,
+		await authenticate(
+			db,
+			(session) => g5api(session, { timeoutMs: 5000 }),
+			event.cookies,
+			event.url
+		)
+	);
 	return resolve(event);
 };

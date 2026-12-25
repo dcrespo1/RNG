@@ -57,15 +57,21 @@
 		<p class="text-neutral-400">
 			CS2 lobbies for the crew: sign in, share a code, draft teams, veto maps, launch.
 		</p>
-		<a
-			href={data.next === '/'
-				? resolve('/auth/steam/login')
-				: resolve(`/auth/steam/login?next=${encodeURIComponent(data.next)}`)}
-			data-sveltekit-reload
-			class="inline-flex w-fit items-center gap-2 rounded-md bg-[#171a21] px-5 py-3 font-semibold text-white ring-1 ring-neutral-700 hover:bg-[#2a475e]"
-		>
-			Sign in through Steam
-		</a>
+		{#if data.g5Unreachable}
+			<p role="alert" class="rounded-md bg-red-950 px-4 py-2 text-sm text-red-200">
+				G5API is unreachable, so nobody can sign in. Try again in a moment.
+			</p>
+		{:else}
+			<a
+				href={data.next === '/'
+					? resolve('/g5api/connect')
+					: resolve(`/g5api/connect?next=${encodeURIComponent(data.next)}`)}
+				data-sveltekit-reload
+				class="inline-flex w-fit items-center gap-2 rounded-md bg-[#171a21] px-5 py-3 font-semibold text-white ring-1 ring-neutral-700 hover:bg-[#2a475e]"
+			>
+				Sign in through Steam
+			</a>
+		{/if}
 		<p class="text-sm text-neutral-500">Invite-only: your Steam account must be on the list.</p>
 	{/if}
 </main>

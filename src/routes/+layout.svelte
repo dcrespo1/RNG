@@ -17,12 +17,6 @@
 		<a href={resolve('/')} class="font-bold tracking-tight">RNG</a>
 		{#if data.user}
 			{#if data.user.isAdmin}
-				<a
-					href={resolve('/admin/allowlist')}
-					class="text-sm text-neutral-400 hover:text-neutral-100"
-				>
-					Allow-list
-				</a>
 				<a href={resolve('/admin/maps')} class="text-sm text-neutral-400 hover:text-neutral-100">
 					Maps
 				</a>
@@ -33,9 +27,15 @@
 			<div class="ml-auto flex items-center gap-3" data-testid="current-user">
 				<Avatar src={data.user.avatarUrl} name={data.user.personaName} size={28} />
 				<span class="text-sm">{data.user.personaName}</span>
-				<form method="POST" action="/auth/logout">
-					<button class="text-sm text-neutral-400 hover:text-neutral-100">Sign out</button>
-				</form>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -- G5API, not an RNG page -->
+				<a
+					href={data.logoutUrl}
+					data-sveltekit-reload
+					class="text-sm text-neutral-400 hover:text-neutral-100"
+				>
+					Sign out
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
 		{/if}
 	</nav>

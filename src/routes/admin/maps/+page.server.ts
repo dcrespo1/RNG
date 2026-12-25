@@ -18,8 +18,8 @@ import {
 import { MAX_IMAGE_BYTES } from '#lib/server/maps/rules.js';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals }) => {
-	requireAdmin(locals);
+export const load: PageServerLoad = async ({ locals, url }) => {
+	requireAdmin(locals, url);
 	return { maps: await listMaps(db), importEnabled: MAP_IMAGE_IMPORT };
 };
 
