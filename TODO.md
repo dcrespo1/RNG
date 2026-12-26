@@ -162,7 +162,23 @@ Found while moving to the `deploy` branch (2026-12-24).
 - [ ] `DELETE /playerstats` and `/playerstatsextra` join `map_stats` without a condition, so they
       answer 404 whenever that table is empty.
 - [ ] A failed Steam profile lookup or an invalid sign-in response ends on a raw JSON error instead
-      of returning to RNG.
+      of returning to RNG. So does `/auth/steam` when Steam's OpenID endpoint can't be discovered.
+
+Found while checking the spec against the source at `3caf145` (2026-12-25, by reading; not
+reproduced).
+
+- [ ] `POST /matches` answers 200 with an id when the game server doesn't respond or its plugin isn't
+      free, without loading the match: RNG shows the lobby as launched with nothing on the server.
+- [ ] `POST /matches` keeps the match when RCON fails partway, but answers 500 without its id, and can
+      leave the server marked in use: a retry from RNG creates a duplicate match or finds the
+      server unavailable.
+- [ ] `PUT /servers` and `PUT /teams` ignore null fields, so a value can't be cleared: emptying a
+      server's GOTV port in RNG looks saved but keeps the old one.
+- [ ] `PUT /servers` and `PUT /teams` never answer 412 for an empty update (`!Object.keys(…)` is
+      always false), and let an owner hand a server or team to any `user_id`.
+- [ ] `GET /matches/{id}/cancel` lets any signed-in member cancel a match that has no server.
+- [ ] `game_server` holds only 32 characters of name and address (too short for a full IPv6 address
+      or a long hostname) and a 48-character RCON password. RNG's server forms use these limits.
 
 ## Later (not v1, from the spec)
 

@@ -228,6 +228,11 @@
 					class="flex items-center gap-2"
 				>
 					<input type="hidden" name="team" value={t} />
+					<!--
+						SvelteKit moves focus to the [autofocus] element, else the page body, when a form
+						action finishes. While someone is typing here the box claims it: losing focus
+						would save a half-typed name.
+					-->
 					<label class="sr-only" for="team-name-{t}">Name of team {t}</label>
 					<input
 						id="team-name-{t}"
@@ -236,6 +241,8 @@
 						maxlength={TEAM_NAME_MAX}
 						required
 						title="Team name, as the game server shows it"
+						onfocus={(e) => e.currentTarget.toggleAttribute('autofocus', true)}
+						onblur={(e) => e.currentTarget.toggleAttribute('autofocus', false)}
 						oninput={() => (renaming[t] = 'dirty')}
 						onchange={(e) => e.currentTarget.form?.requestSubmit()}
 						class="min-w-0 flex-1 rounded-md border-neutral-800 bg-transparent px-2 text-lg font-semibold hover:border-neutral-700 focus:border-neutral-600"

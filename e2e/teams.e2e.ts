@@ -97,3 +97,42 @@ test('captains draft: coin flip, only the captain on the clock can pick, last pi
 	await expect(teamNames(admin, 2)).toHaveCount(3);
 	await expect(admin.getByTestId('pool')).toHaveCount(0);
 });
+
+test('a team name being typed is not cut short when an earlier action finishes', async ({
+	browser
+}) => {
+	const { admin } = await lobbyWith(browser, 2, 'random', [E2E.member, E2E.carl, E2E.dana]);
+	const saves: (string | null)[] = [];
+	admin.on('request', (r) => {
+		if (r.url().endsWith('?/rename')) saves.push(r.postData());
+	});
+	// Hold back the answer to "Lock teams": the live update shows the name boxes before it arrives.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await admin.route(/\?\/lock$/, async (route) => {
+		const response = await route.fetch();
+		await held;
+		await route.fulfill({ response });
+	});
+
+	await admin.getByRole('button', { name: 'Shuffle teams' }).click();
+	await admin.getByRole('button', { name: 'Lock teams' }).click();
+	await expect(admin.getByTestId('lobby-state')).toHaveText('Teams');
+	const box = admin.getByLabel('Name of team 1');
+	await box.fill('');
+	await box.pressSequentially('Mon');
+
+	const refreshed = admin.waitForResponse(/__data\.json/);
+	release();
+	await (await refreshed).finished();
+	// Let the page finish handling the action.
+	await admin.waitForTimeout(250);
+	expect(saves).toEqual([]);
+	await expect(box).toBeFocused();
+
+	await admin.keyboard.type('keys');
+	await expect(box).toHaveValue('Monkeys');
+	await box.blur();
+	await expect(admin.getByTestId('rename-1')).toHaveText('Saved');
+	expect(saves).toEqual(['team=1&name=Monkeys']);
+});

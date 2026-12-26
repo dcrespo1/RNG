@@ -32,7 +32,7 @@
 >
 	<label class="grid gap-1 text-sm">
 		Name
-		<input name="name" required maxlength="64" value={values.name} class={field} />
+		<input name="name" required maxlength="32" value={values.name} class={field} />
 		<span class="text-xs text-neutral-500">Shown to lobbies, e.g. "Homelab #1".</span>
 	</label>
 
@@ -42,7 +42,7 @@
 			<input
 				name="host"
 				required
-				maxlength="253"
+				maxlength="32"
 				placeholder="203.0.113.10 or cs2.example.net"
 				value={values.host}
 				class="{field} font-mono"
@@ -74,7 +74,7 @@
 			name="rcon"
 			type="password"
 			required={mode === 'register'}
-			maxlength="128"
+			maxlength="48"
 			placeholder={mode === 'edit' ? 'Leave empty to keep the current one' : ''}
 			class="{field} font-mono"
 			autocomplete="new-password"

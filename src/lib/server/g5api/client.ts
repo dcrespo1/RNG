@@ -6,7 +6,7 @@ import type { components, paths } from './schema';
 type Schemas = components['schemas'];
 export type G5Server = Schemas['Server'];
 export type G5SessionUser = Schemas['SessionUser'];
-export type G5Match = Schemas['Match'];
+export type G5Match = Schemas['MatchListItem'];
 export type G5TeamInput = Schemas['TeamInput'];
 export type G5ServerInput = Schemas['ServerInput'];
 /** What RNG sends to register a server: address, port and RCON password are required. */

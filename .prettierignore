@@ -9,5 +9,5 @@ bun.lockb
 /static/
 /drizzle/
 
-# Provided G5API spec: keep byte-identical to upstream
+# G5API spec: hand-maintained, not reformatted
 /g5api/
