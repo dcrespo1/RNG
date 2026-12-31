@@ -28,8 +28,9 @@ Spec acceptance checks:
 - [x] **Game server plugin:** decided 2026-12-15: MatchZy (Get5 is CS:GO-only). Checked
       against MatchZy's source: it implements the Get5 commands G5API uses and accepts every
       `map_sides` value RNG sends; details in CLAUDE.md under "MatchZy".
-- [ ] **Hosting:** homelab behind the existing reverse proxy, or a small VPS? Who holds the Steam
-      Web API key?
+- [x] **Hosting:** decided 2026-12-31: the homelab during development, a VPS later. Deployment
+      (compose template, secrets, TLS, backups) lives in the homelab repo; this repo provides the
+      image, the reference stack and the routing rules. Details in CLAUDE.md under "Hosting".
 
 - [x] **G5API auth without G5V:** decided 2026-12-14. No API keys: RNG forwards the acting
       member's own G5API session cookie. Any allow-listed member can create a lobby and launch.
@@ -61,7 +62,8 @@ Spec acceptance checks:
 - [x] Server registration in RNG: `/admin/servers/new` (`POST /servers`, `public_server: 1`, as
       the site admin's forwarded session), edit/delete at `/admin/servers/<id>`, an RCON check
       button, and a "Game servers" status panel on the lobby page (built 2026-12-15).
-- [ ] Register a real CS2 server through `/admin/servers/new` and enable it.
+- [ ] Register the homelab CS2 server (MatchZy and RCON are ready) through `/admin/servers/new`
+      and enable it.
 
 ### Check against a real server
 
@@ -86,23 +88,34 @@ players on its own).
 
 ### Production hardening
 
+In this repo:
+
 - [~] Write a production compose file: app + Postgres behind the reverse proxy with TLS, no
   published Postgres port, `ORIGIN` set to the public https URL, restart policies.
-  `stack/docker-compose.yml` has all of it with nginx on http://localhost:8080; switching to SWAG
-  (commented out) needs a domain and a test run.
+  `stack/docker-compose.yml` has all of it with nginx on http://localhost:8080. Running it behind
+  an outer TLS proxy is documented in `stack/README.md` and needs a real run; so does SWAG
+  (commented out), if the VPS uses it.
+- [ ] Release `v0.1.0` so the homelab can pull an image: `v0.0.1` predates the G5API sign-in.
 - [x] Lock down `/api` in the proxy to the paths browsers and MatchZy need (2026-12-15, nginx and
       SWAG configs; every other `/api` path is a 404, traversal/encoding probes included).
-- [ ] Secrets only from env: `STEAM_API_KEY` (G5API's only; RNG doesn't use it) and a strong
-      Postgres password (dev uses `pug`/`pug`).
-- [ ] Confirm G5API's session cookie is `Secure` and `SameSite=Lax` behind the TLS proxy. G5API
-      sets neither, so the proxy adds them (nginx's `SameSite` is checked; SWAG needs a real run).
-- [ ] Postgres backups. The database holds the map pool and screenshots, and lobby history. The
-      allowlist is `G5API_ALLOWED_STEAM_IDS` in `stack/.env`, so back that file up too.
 - [ ] Decide whether the app should reach GitHub at boot for map images (`MAP_IMAGE_IMPORT`) in
       production, or whether images should be imported once and the import turned off.
 - [x] Setup guide: `stack/README.md` (2026-12-15) covers configuration, `PUBLIC_URL`
       reachability, MatchZy servers, connecting to G5API, registering servers, SWAG/TLS,
       backups and troubleshooting. Re-check it after the first real launch and the SWAG test.
+
+In the homelab repo:
+
+- [ ] Compose template and outer nginx site, following "Deploying from another repo, behind your own
+      proxy" in `stack/README.md`.
+- [ ] Secrets only from env: `STEAM_API_KEY` (G5API's only; RNG doesn't use it) and strong
+      database passwords.
+- [ ] Confirm G5API's session cookie is `Secure` and `SameSite=Lax` through the real proxies. G5API
+      sets neither, so the bundled nginx adds them (checked with test containers 2026-12-31; SWAG
+      needs a real run).
+- [ ] Postgres and MariaDB backups. Postgres holds the map pool and screenshots, and lobby history;
+      MariaDB holds teams, matches and servers. The allowlist is `G5API_ALLOWED_STEAM_IDS` in the
+      env, so back that up too, with `G5API_DBKEY`.
 
 ## Decisions to confirm (built with a default)
 

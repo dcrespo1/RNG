@@ -45,11 +45,12 @@ So `PUBLIC_URL` has to be reachable by three things: the players' browsers, the 
 
 ## 2. Choose `PUBLIC_URL`
 
-| Setup                                      | `PUBLIC_URL`                          |
-| ------------------------------------------ | ------------------------------------- |
-| Trying it out on this machine only         | `http://localhost:8080`               |
-| Testing with a real CS2 server on your LAN | `http://<this machine's LAN IP>:8080` |
-| Production (SWAG, section 8)               | `https://<your domain>`               |
+| Setup                                                                               | `PUBLIC_URL`                          |
+| ----------------------------------------------------------------------------------- | ------------------------------------- |
+| Trying it out on this machine only                                                  | `http://localhost:8080`               |
+| Testing with a real CS2 server on your LAN                                          | `http://<this machine's LAN IP>:8080` |
+| Production (SWAG, section 8)                                                        | `https://<your domain>`               |
+| Behind your own proxy ([guide](#deploying-from-another-repo-behind-your-own-proxy)) | `https://<your domain>`               |
 
 - Plain `http://localhost` (port 80), `http://127.0.0.1` and `https://localhost` don't work.
   Steam's edge answers its sign-in with **403 "Access Denied"** for those addresses. With a port
@@ -204,6 +205,88 @@ Production needs a domain whose DNS points at this host (or Cloudflare/DNS valid
 `stack/swag/default.conf` is the same routing as `stack/nginx/default.conf` (including the
 `/api` lockdown), plus TLS and an HTTP → HTTPS redirect. It also marks G5API's session cookie,
 which is RNG's sign-in, `Secure`.
+
+## Deploying from another repo, behind your own proxy
+
+For running the stack from your own infrastructure repo (a templated compose file, say) behind a
+reverse proxy that already terminates TLS. This replaces sections 4 and 8; the rest of this guide
+still applies.
+
+This repo provides the RNG image, the reference compose file and the routing rules. Your
+infrastructure repo holds the hostname, TLS, secrets, firewall rules and backups.
+
+### What to copy
+
+Take both files from the same version tag as the image you deploy:
+
+- **`stack/docker-compose.yml`** is the reference for your template. Change these:
+  - `rng`: replace `build: ..` with `image: ghcr.io/dcrespo1/rng:<version>`. Use a version tag
+    rather than `latest`. `v0.0.1` is too old: it predates the G5API sign-in.
+  - `g5api`: keep `build:` with the pinned commit. Compose builds it from GitHub, so the Docker
+    host needs access to GitHub, Docker Hub and the npm registry.
+  - Leave out the commented SWAG service.
+- **`stack/nginx/default.conf`**, unchanged. Keep the `proxy` service even though you have your own
+  proxy: it is the only published port, and it keeps the rest of G5API's API inside the Docker
+  network.
+
+The variables are the ones in [section 3](#3-configure), without `SWAG_*`. Set
+`PUBLIC_URL=https://<your domain>`. Keep these in your secret store: `STEAM_API_KEY`,
+`POSTGRES_PASSWORD`, `MARIADB_PASSWORD`, `MARIADB_ROOT_PASSWORD`, `REDIS_PASSWORD`, `G5API_DBKEY` and
+`G5API_SESSION_SECRET`. Generate each one once and reuse it on every deploy: a changed `G5API_DBKEY`
+makes the stored RCON passwords unreadable, and the databases keep the passwords they were created
+with.
+
+### Your proxy
+
+Forward the whole hostname to the stack. For nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name <your domain>;
+    # ssl_certificate and ssl_certificate_key as for your other sites
+
+    # Demo uploads from the game servers.
+    client_max_body_size 1g;
+
+    location / {
+        proxy_pass http://<docker host>:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Makes the stack mark the sign-in cookie Secure.
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+### Network
+
+| From        | To                             | Why                                  |
+| ----------- | ------------------------------ | ------------------------------------ |
+| Your proxy  | Docker host, TCP 8080          | All web traffic                      |
+| Players     | Your proxy, TCP 443            | RNG and the Steam sign-in            |
+| CS2 server  | Your proxy, TCP 443            | Match config, events, demos, backups |
+| Docker host | CS2 server, game port over TCP | RCON                                 |
+| Players     | CS2 server, game port over UDP | Playing                              |
+
+- The hop from your proxy to port 8080 is plain HTTP and carries sign-in cookies, so allow only your
+  proxy to reach it. Ports published by Docker bypass `ufw` and similar host firewalls: filter
+  between the VLANs, or publish on one address (`<ip>:8080:80`).
+- The CS2 server must resolve your domain to an address it can reach (on a home network, usually
+  split DNS or hairpin NAT) and trust its certificate. Check from the CS2 server:
+  `curl https://<your domain>/healthz`.
+
+### Check
+
+With `URL=https://<your domain>`, the checks in [section 4](#4-start) apply. The sign-in cookie
+should also be `Secure`:
+
+```sh
+curl -si "$URL/api/auth/steam" | grep -i '^set-cookie'   # ... Secure; SameSite=Lax
+```
 
 ## Upgrading from RNG's own allow-list
 
