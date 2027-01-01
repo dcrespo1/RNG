@@ -146,7 +146,9 @@ For each CS2 dedicated server:
 
 1. Install [Metamod:Source](https://www.sourcemm.net/),
    [CounterStrikeSharp](https://docs.cssharp.dev/) and
-   [MatchZy](https://shobhit-pathak.github.io/MatchZy/), following MatchZy's install guide.
+   [MatchZy](https://shobhit-pathak.github.io/MatchZy/) **0.9.0 or newer**, following MatchZy's
+   install guide. In older versions `.endmatch` doesn't tell G5API, so the server stays "in use"
+   until a site admin presses **Free**.
 2. Set an RCON password in the server's config, e.g. `rcon_password "<long random string>"`.
 3. Make sure the network lets both sides reach each other:
    - **From the Docker host to the server:** its game port over **TCP**, which RCON uses (e.g.
@@ -155,8 +157,19 @@ For each CS2 dedicated server:
      posts events, demos and backups there.
    - **Players to the server:** the game port, as usual.
 
+Check that the server reaches `PUBLIC_URL` by running this on the CS2 server itself (inside its
+container, if it has one):
+
+```sh
+URL=https://<your domain>   # your PUBLIC_URL
+curl -sS "$URL/healthz"                      # {"status":"ok","db":"ok"}
+curl -sS "$URL/api/matches/999999/config"    # JSON: "No match found."
+```
+
+An HTML 404 from the last one means the request didn't reach G5API.
+
 Nothing else needs configuring in MatchZy. Each match config sets its event, demo and backup
-URLs, and the Authorization header for them.
+URLs, and the Authorization header for them. To get demos, GOTV has to be on (`tv_enable 1`).
 
 ## 7. Register servers
 
@@ -360,15 +373,18 @@ $c down                       # stop (data is kept)
 
 ## Troubleshooting
 
-| Symptom                                                            | Cause / fix                                                                                                                                      |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Steam shows **Access Denied** (edgesuite.net reference) on sign-in | `PUBLIC_URL` is bare `http://localhost`, `127.0.0.1` or `https://localhost`. Use a port or a LAN IP (section 2).                                 |
-| "G5API sign-in didn't complete" after signing in                   | The Steam sign-in was cancelled or failed. Try again. If it keeps happening, check `$c logs g5api`.                                              |
-| "You're not on the list"                                           | Add the SteamID64 to `G5API_ALLOWED_STEAM_IDS` and run `$c up -d g5api` ([Who can sign in](#who-can-sign-in)).                                   |
-| Everyone gets **503**                                              | RNG can't reach G5API, so nobody can use it. Check `$c ps` and `$c logs g5api mariadb redis`.                                                    |
-| G5API container restarting, `ECONNREFUSED` to mariadb in its logs  | MariaDB wasn't ready. The healthcheck normally prevents this; check `$c logs mariadb`.                                                           |
-| Server **Check** says Offline                                      | G5API can't reach the server's RCON (TCP game port) from the Docker host, or the RCON password is wrong.                                         |
-| The match is created but the server never loads it                 | The CS2 server can't reach `PUBLIC_URL/api/matches/<id>/config` (localhost `PUBLIC_URL`, firewall, WSL2 networking), or MatchZy isn't installed. |
-| No live scores or match end in G5API                               | The server can't reach `PUBLIC_URL/api/v2`.                                                                                                      |
-| Launch screen says no server is free                               | No server is enabled at **/admin/servers**, or all enabled ones are in use in G5API.                                                             |
-| Everyone has to sign in again                                      | Sign-ins last 24 hours, and changing `G5API_SESSION_SECRET` or `PUBLIC_URL` also ends them.                                                      |
+| Symptom                                                            | Cause / fix                                                                                                                                            |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Steam shows **Access Denied** (edgesuite.net reference) on sign-in | `PUBLIC_URL` is bare `http://localhost`, `127.0.0.1` or `https://localhost`. Use a port or a LAN IP (section 2).                                       |
+| "G5API sign-in didn't complete" after signing in                   | The Steam sign-in was cancelled or failed. Try again. If it keeps happening, check `$c logs g5api`.                                                    |
+| "You're not on the list"                                           | Add the SteamID64 to `G5API_ALLOWED_STEAM_IDS` and run `$c up -d g5api` ([Who can sign in](#who-can-sign-in)).                                         |
+| Everyone gets **503**                                              | RNG can't reach G5API, so nobody can use it. Check `$c ps` and `$c logs g5api mariadb redis`.                                                          |
+| G5API container restarting, `ECONNREFUSED` to mariadb in its logs  | MariaDB wasn't ready. The healthcheck normally prevents this; check `$c logs mariadb`.                                                                 |
+| Server **Check** says Offline                                      | G5API can't reach the server's RCON (TCP game port) from the Docker host, or the RCON password is wrong.                                               |
+| The match is created but the server never loads it                 | The CS2 server can't reach `PUBLIC_URL/api/matches/<id>/config` (localhost `PUBLIC_URL`, firewall, WSL2 networking), or MatchZy isn't installed.       |
+| RNG says "Launched" but the server stays on its old map            | Same causes: G5API can report success when the match didn't load. Run the two `curl` checks in section 6, and look for `LoadMatch` in the CS2 console. |
+| The server stays "in use" after `.endmatch`                        | MatchZy is older than 0.9.0. Press **Free** at **/admin/servers**, and update MatchZy.                                                                 |
+| No demos                                                           | GOTV is off. Set `tv_enable 1` in the CS2 server's config and restart it.                                                                              |
+| No live scores or match end in G5API                               | The server can't reach `PUBLIC_URL/api/v2`.                                                                                                            |
+| Launch screen says no server is free                               | No server is enabled at **/admin/servers**, or all enabled ones are in use in G5API.                                                                   |
+| Everyone has to sign in again                                      | Sign-ins last 24 hours, and changing `G5API_SESSION_SECRET` or `PUBLIC_URL` also ends them.                                                            |

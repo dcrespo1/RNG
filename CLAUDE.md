@@ -298,7 +298,10 @@ MatchZy (decided 2026-12-15; checked against MatchZy's source, dev branch, and G
 • map_sides: MatchZy accepts exactly team1_ct, team1_t, team2_ct, team2_t, knife (case-sensitive), needs at least num_maps entries, and refuses the whole match on anything else. It applies them only with skip_veto (RNG always sets it). RNG's payload is compatible as is.
 • Also read by MatchZy: players_per_team, min_players_to_ready, min_spectators_to_ready, wingman, side_type (standard/always_knife/never_knife/random), maplist (>= num_maps), spectators, cvars (filtered). get5_check_auths isn't a MatchZy setting, but MatchZy kicks anyone not on a roster or the spectator list once a match is loaded.
 • Proxy: outside the stack, /api answers only auth/steam, auth/steam/return, logout, matches/<id>/config, v2, v2/demo, v2/backup (stack/nginx/default.conf, stack/swag/default.conf); everything else is 404. PUBLIC_URL must be reachable from the game servers, not just browsers. Steam accepts LAN-IP realms (with or without a port).
-• Unconfirmed until a real launch: G5API sends matchid as a string while MatchZy validates an integer.
+• First real launch 2026-12-31 (MatchZy 0.8.15, BO1, fixed map): the match loaded, G5API recorded the result and freed the server. G5API sends matchid as a string, which MatchZy accepts. Test progress is in TODO.md, "Homelab test".
+• MatchZy 0.9.0 is the minimum: from then on .endmatch sends series_end, which frees the server in G5API. 0.9.x needs CounterStrikeSharp v369 or newer.
+• RNG launches with is_pug, so G5API deletes both teams when the series ends, which sets team1_id, team2_id and winner to NULL on the match. The scores and player_stats (team name and winner per player) stay.
+• A launch G5API reports as successful may not have loaded: MatchZy only logs a failed config download. get5_status on the server is the proof.
 
 G5API auth (decided 2026-12-14, to be built in M7)
 Findings from the G5API source (~/repos/G5API):

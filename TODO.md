@@ -3,8 +3,8 @@
 What's left, collected from the project spec (CLAUDE.md) and the decisions made while building
 M0–M6. Tick items off as they land; move anything new in here instead of leaving it in chat.
 
-Status (2026-12-24): M0–M6 done. M7 in progress: sign-in through G5API, the full stack
-(`stack/`) and server registration are built; no real CS2 server has been tried yet.
+Status (2026-12-31): M0–M6 done. M7 in progress: `v0.1.0` runs in the homelab, and a BO1 launched
+from RNG loaded on the real CS2 server and played to the end (Test A below). Next: Test B.
 
 ## Now
 
@@ -22,6 +22,38 @@ Spec acceptance checks:
       actually loads.
 - [ ] A production compose file sits behind a reverse proxy with TLS; secrets come only from env;
       the README covers setup.
+
+### Homelab test (started 2026-12-31)
+
+Setup: RNG `v0.1.0`, MatchZy 0.8.15, four real accounts in the lobby, one of them in-game.
+
+- [x] Preflight: from the CS2 server, `/healthz` answers and `/api/matches/999999/config` reaches
+      G5API ("No match found."). `get5_status` answers with no match loaded.
+- [x] **Test A** (2v2, random teams, BO1, fixed map): G5API match 2 loaded on the server and was played
+      to 13–0 by the one player dying every round. G5API recorded the scores and the end time, and
+      freed the server.
+- [ ] Preflight, not confirmed yet: `curl -si https://<domain>/api/auth/steam | grep -i '^set-cookie'`
+      shows `Secure; SameSite=Lax`.
+- [ ] Before Test B: back up `addons/counterstrikesharp` and `cfg/MatchZy`, then upgrade to MatchZy
+      0.9.3 with its bundled CounterStrikeSharp. Check with `css_plugins list` that the other plugins
+      (SimpleAdmin and its modules, PlayerSettings, MenuManager) still load: CounterStrikeSharp moves
+      from .NET 8 to .NET 10.
+- [ ] Before Test B: set `tv_enable 1` and restart. It was off in Test A, so no demo was recorded.
+- [ ] **Test B** (2v2, captains' draft, BO3 veto): note the three maps and the map 1 side before
+      launching. `.forcestart` goes live without a knife round on map 1; after losing it, the server
+      moves to map 2 by itself with the side from the veto; losing map 2 ends the series and frees the
+      server. Demos reach G5API (`map_stats.demoFile`).
+- [ ] **Test C** (2v2, BO1, Wingman): loads in Wingman mode, and `.endmatch` frees the server (needs
+      MatchZy 0.9.0 or newer).
+- [ ] With real players: a normal `.ready` start, a player who isn't on the roster is kicked,
+      spectators can join, 5v5.
+
+Still to explain:
+
+- [ ] `get5_status` printed nothing in the game client's console during Test A. Run it from the
+      server's own console or RCON during Test B.
+- [ ] G5API match 1 (de_dust2) was cancelled at 0–0 after about 10 minutes. Confirm that was done by
+      hand and wasn't a failed launch.
 
 ### Open questions (settle before M7)
 
@@ -62,14 +94,12 @@ Spec acceptance checks:
 - [x] Server registration in RNG: `/admin/servers/new` (`POST /servers`, `public_server: 1`, as
       the site admin's forwarded session), edit/delete at `/admin/servers/<id>`, an RCON check
       button, and a "Game servers" status panel on the lobby page (built 2026-12-15).
-- [ ] Register the homelab CS2 server (MatchZy and RCON are ready) through `/admin/servers/new`
-      and enable it.
+- [x] Register the homelab CS2 server (MatchZy and RCON are ready) through `/admin/servers/new`
+      and enable it (2026-12-31).
 
 ### Check against a real server
 
-MatchZy facts to confirm on the first launch: G5API sends `matchid` as a string (MatchZy
-validates it as an integer), and `get5_check_auths` is ignored (MatchZy kicks non-roster
-players on its own).
+Still to confirm: `get5_check_auths` is ignored (MatchZy kicks non-roster players on its own).
 
 - [ ] The match loads with the in-game veto off and the maps in the order the web veto produced
       (`skip_veto` + `veto_mappool`).
@@ -95,7 +125,8 @@ In this repo:
   `stack/docker-compose.yml` has all of it with nginx on http://localhost:8080. Running it behind
   an outer TLS proxy is documented in `stack/README.md` and needs a real run; so does SWAG
   (commented out), if the VPS uses it.
-- [ ] Release `v0.1.0` so the homelab can pull an image: `v0.0.1` predates the G5API sign-in.
+- [x] Release `v0.1.0` so the homelab can pull an image: `v0.0.1` predates the G5API sign-in
+      (2026-12-31).
 - [x] Lock down `/api` in the proxy to the paths browsers and MatchZy need (2026-12-15, nginx and
       SWAG configs; every other `/api` path is a 404, traversal/encoding probes included).
 - [ ] Decide whether the app should reach GitHub at boot for map images (`MAP_IMAGE_IMPORT`) in
@@ -127,6 +158,8 @@ In the homelab repo:
       that, or adapt the sequence to other pool sizes?
 - [ ] **Veto step length is fixed at 10 s** (`VETO_STEP_SECONDS`). Make it a lobby or site
       setting?
+- [ ] **"Launched" doesn't prove the match loaded.** RNG goes by G5API's answer, which can be a success
+      when the CS2 server never loaded the match. Should RNG check the server before it says so?
 - [ ] **Orphaned G5API teams:** teams created by a launch that was then reset (or by a failed
       launch whose lobby changed) stay in G5API. Leave them, or delete them on reset?
 - [x] **Public servers are open to any Steam account.** Closed (2026-12-24): G5API's allowlist
@@ -200,7 +233,9 @@ reproduced).
       confirm).
 - [ ] Lobby chat.
 - [ ] Ready-check before launch.
-- [ ] Match history pulled back from G5API.
+- [ ] Match history pulled back from G5API. RNG launches with `is_pug`, so G5API deletes both teams when
+      the series ends, and `match.winner`, `team1_id` and `team2_id` become NULL. Use the scores, or
+      `player_stats` (team name and winner per player).
 - [ ] Reuse saved teams (instead of fresh teams per match).
 
 ## Ideas (not in the spec)
